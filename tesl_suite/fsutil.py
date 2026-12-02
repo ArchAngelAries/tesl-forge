@@ -15,8 +15,18 @@ import datetime
 import json
 import os
 import shutil
+import stat
 import threading
 from pathlib import Path
+
+
+def is_link(path) -> bool:
+    """A symbolic link or a Windows junction (any reparse point). Works on Python 3.10 (Path.is_junction is 3.12+)."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
 
 _local = threading.local()
 MAX_STEPS = 200          # history kept per mod

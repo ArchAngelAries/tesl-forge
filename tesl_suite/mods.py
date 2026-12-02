@@ -248,14 +248,16 @@ def new_card(game: GameInstall, mod_id: str, name: str, template: str, cost=None
     for attr, value in (("ManaCost", cost), ("Attack", attack), ("MaxHealth", health)):
         if value is not None:
             _set_attr(card, attr, int(value))
+    borrowed_text = False
     if rules_from:
         donor = find_card(game, rules_from, originals)
         for field in RULE_FIELDS:
             if field in donor:
                 card[field] = copy.deepcopy(donor[field])
         card["MechanicsEntries"] = copy.deepcopy(donor.get("MechanicsEntries") or [])   # tooltips follow the rules, not the template
-        if text is None:
-            text = donor.get("Description")
+        if text is None:   # the borrowed text becomes the card's; a keyword turned on with it adds its sentence to it
+            text = card["Description"] = donor.get("Description")
+            borrowed_text = True
     if no_rules:
         card["MechanicsEntries"] = []
         for field in ("TriggeredEffects", "Auras", "ActionPlayInformation"):
@@ -266,7 +268,7 @@ def new_card(game: GameInstall, mod_id: str, name: str, template: str, cost=None
     if abilities is not None or keywords:
         from . import rules
         composed = rules.compose(card, abilities, keywords, lambda ref: find_card(game, ref, originals))
-        if text is None and composed["text"] is not None:
+        if (text is None or borrowed_text) and composed["text"] is not None:
             text = composed["text"]
     card["Description"] = text if text is not None else base.get("Description") or ""
     card["_mod"] = {"mod": mod_id, "template": base["ResourceId"]["Id"], "template_name": base.get("Name"),

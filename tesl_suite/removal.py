@@ -13,7 +13,7 @@ import re
 import shutil
 from pathlib import Path
 
-from .fsutil import trash
+from .fsutil import is_link, trash
 from .game import CODE_ROOT, workspace
 from .mods import MODS, ID_RE, mod_dir, read_mod, slugify
 
@@ -145,9 +145,20 @@ def remove_language(mod_id: str, lang: str) -> dict:
 
 
 # ---- uninstalled mods ----------------------------------------------------------------------------------------------------
+UNINSTALLED_ROOTS = ("trash", "backups")   # backups: copies Forge 1.0.4 and earlier kept when a mod was replaced
+
+
 def _uninstalled_dirs() -> list[Path]:
-    t = workspace() / "trash"
-    return sorted((d for d in t.iterdir() if d.is_dir() and (d / "mod.json").is_file()), reverse=True) if t.is_dir() else []
+    found = []
+    for name in UNINSTALLED_ROOTS:
+        t = workspace() / name
+        if t.is_dir():
+            found += [d for d in t.iterdir() if d.is_dir() and not is_link(d) and (d / "mod.json").is_file()]
+    return sorted(found, key=lambda d: d.name, reverse=True)
+
+
+def _in_uninstalled_root(d: Path) -> bool:
+    return any(d.parent == workspace() / name and _inside(d, workspace() / name) for name in UNINSTALLED_ROOTS)
 
 
 def uninstalled() -> dict:
@@ -164,8 +175,33 @@ def uninstalled() -> dict:
         except (AttributeError, ValueError):
             when = datetime.datetime.fromtimestamp(d.stat().st_mtime)
         out.append({"folder": d.name, "id": mid, "name": meta.get("name") or mid, "installed_again": (MODS / mid).exists(),
-                    "uninstalled_at": when.strftime("%Y-%m-%d %H:%M")})
+                    "uninstalled_at": when.strftime("%Y-%m-%d %H:%M"), "version": meta.get("version"), "_when": when,
+                    "kept_by_older_forge": d.parent.name == "backups"})
+    _copy_labels(out)
     return {"mods": out}
+
+
+def _copy_labels(rows: list[dict]) -> None:
+    """What Load order shows for each uninstalled copy: its version and when it was uninstalled. Copies of one mod from the
+    same minute show the seconds too, and copies that would still look alike are numbered (oldest first)."""
+    def base(m, seconds):
+        when = m["_when"].strftime("%Y-%m-%d %H:%M:%S" if seconds else "%Y-%m-%d %H:%M")
+        return ((f"version {m['version']}, " if m.get("version") else "") + ("replaced" if m["kept_by_older_forge"] else "uninstalled")
+                + f" {when}")
+    for m in rows:
+        twins = [o for o in rows if o["id"] == m["id"] and o["uninstalled_at"] == m["uninstalled_at"]]
+        m["label"] = base(m, len(twins) > 1)
+    for m in rows:
+        same = sorted((o for o in rows if o["id"] == m["id"] and o["label"] == m["label"]), key=lambda o: o["folder"])
+        if len(same) > 1:
+            for n, o in enumerate(same, 1):
+                o["copy"] = f"copy {n} of {len(same)}"
+    for m in rows:
+        if m.get("copy"):
+            m["label"] += f" ({m.pop('copy')})"
+        if m["kept_by_older_forge"]:
+            m["label"] += " (kept by an earlier version of Forge)"
+        m.pop("_when", None)
 
 
 def restore_mod(folder: str) -> dict:
@@ -235,7 +271,7 @@ def _forget(mod_id: str) -> list[str]:
 def delete_uninstalled(folder: str) -> dict:
     """Delete an uninstalled mod for good: its folder in the trash, its other trash entries and its undo history."""
     d = next((x for x in _uninstalled_dirs() if x.name == folder), None)
-    if d is None or not _inside(d, workspace() / "trash"):
+    if d is None or not _in_uninstalled_root(d):
         raise ValueError(f"No uninstalled mod '{folder}'")
     mid = _uninstalled_id(d)
     shutil.rmtree(d)

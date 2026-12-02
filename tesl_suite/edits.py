@@ -52,7 +52,7 @@ def edit_card(game, mod_id: str, card: str, name: str | None = None, cost=None, 
         c["MaxCopies"] = 1 if unique else 3
     if arena is not None:                     # False: this card stays out of Solo and Versus Arena drafts
         c["InvalidArenaPick"] = not (arena is True or str(arena).lower() in ("1", "true", "yes", "on"))
-    notes = []
+    notes, borrowed_text = [], False
     if rules_from or abilities is not None or keywords:
         originals = _original_cards(game)
         meta = c.get("_mod") or {}
@@ -69,13 +69,14 @@ def edit_card(game, mod_id: str, card: str, name: str | None = None, cost=None, 
                 if field in donor:
                     c[field] = copy.deepcopy(donor[field])
             c["MechanicsEntries"] = copy.deepcopy(donor.get("MechanicsEntries") or [])
-            if text is None:
-                text = donor.get("Description")
+            if text is None:   # the borrowed text becomes the card's; a keyword turned on in this step adds its sentence to it
+                text = c["Description"] = donor.get("Description")
+                borrowed_text = True
         if abilities is not None or keywords:
             from . import rules
             composed = rules.compose(c, abilities, keywords, lambda ref: find_card(game, ref, originals))
             notes = composed["notes"]
-            if text is None and composed["text"] is not None:
+            if (text is None or borrowed_text) and composed["text"] is not None:
                 text = composed["text"]
         if new_rules:
             meta.update({"rules_from": rules_from, "abilities": abilities, "keywords": keywords})

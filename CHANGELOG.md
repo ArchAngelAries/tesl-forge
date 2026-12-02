@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.0.6 — card pictures on a first start, clearer uninstalled mods, safer uninstall
+
+- **Card pictures on a first start:** when the Cards page loads many card pictures at once on a new data folder, every
+  picture now loads the first time. Before, a few answered with an error once and only showed after a reload.
+- **Uninstalled mods** shows each copy's version. Copies of one mod uninstalled in the same minute also show the
+  seconds, and copies that would still look alike are numbered, so you can tell which one to restore or delete.
+- **Copies kept by earlier versions:** when Forge 1.0.4 or earlier replaced a mod, it kept the old copy in a hidden
+  folder. Those copies now show under Uninstalled mods ("kept by an earlier version of Forge"), where you can restore or
+  delete them like any uninstalled mod.
+- **Borrowing rules and a keyword at once:** a card that borrows another card's rules and gets a keyword such as
+  Ignores Guards in the same step now gets the keyword's sentence in its text too (new cards, Edit, and Edit's "Use
+  the template's rules as they are"). Text you write yourself is kept as written.
+- **Uninstalling with a linked data folder:** if Documents\TESL Forge is a link or junction to another folder, the
+  uninstaller no longer offers to remove your mods and settings, and leaves the folder and what it points to alone.
+
 ## 1.0.5 — original card pictures, safer keyword changes, full card editing
 
 - **Original pictures in the Windows app:** pictures from the game, such as original card art, now load without

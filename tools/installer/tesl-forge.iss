@@ -54,7 +54,7 @@ Type: filesandordirs; Name: "{app}\_internal"
 { At uninstall, the user chooses whether to also remove their TESL Forge data: Documents\TESL Forge (mods, settings,
   workspace). Keeping it is the default. Only that one folder is ever deleted, named through Inno Setup's own constant
   for the user's Documents (never a path from a file or the environment), and never if it looks like a development copy
-  or a game folder. The pointer %APPDATA%\TESL Forge\location.txt is removed only if it names that same folder. }
+  or a game folder, or is a link or junction to another place. The pointer %APPDATA%\TESL Forge\location.txt is removed only if it names that same folder. }
 var
   RemoveData: Boolean;
 
@@ -63,9 +63,24 @@ begin
   Result := ExpandConstant('{userdocs}\TESL Forge');
 end;
 
+{ A symbolic link or a junction (FILE_ATTRIBUTE_REPARSE_POINT): deleting through it would delete what is inside its
+  target, outside Documents. }
+function IsLinkedFolder(Folder: String): Boolean;
+var
+  FindRec: TFindRec;
+begin
+  Result := False;
+  if FindFirst(Folder, FindRec) then
+  try
+    Result := (FindRec.Attributes and $400) <> 0;
+  finally
+    FindClose(FindRec);
+  end;
+end;
+
 function SafeToRemove(Folder: String): Boolean;
 begin
-  Result := DirExists(Folder)
+  Result := DirExists(Folder) and not IsLinkedFolder(Folder)
     and not DirExists(Folder + '\tesl_suite') and not DirExists(Folder + '\.git')
     and not DirExists(Folder + '\The Elder Scrolls Legends_Data') and not DirExists(Folder + '\BepInEx')
     and not FileExists(Folder + '\The Elder Scrolls Legends.exe');

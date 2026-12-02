@@ -2388,7 +2388,7 @@ VIEWS.loadorder = async main => {
     const gonePanel = h("div", { class: "panel", style: "margin-top:12px" }, h("h3", {}, "Uninstalled mods"));
     if (!gone.length) gonePanel.append(h("p", { class: "sub" }, "None."));
     for (const g of gone) gonePanel.append(h("div", { class: "row", style: "grid-template-columns:1fr auto;align-items:center;padding:4px 0" },
-      h("div", {}, h("b", {}, g.name), h("small", { class: "sub" }, g.installed_again ? `  Older copy, uninstalled ${g.uninstalled_at}` : `  uninstalled ${g.uninstalled_at}`)),
+      h("div", {}, h("b", {}, g.name), h("small", { class: "sub" }, g.installed_again ? `  Older copy, ${g.label}` : `  ${g.label}`)),
       h("div", { style: "display:flex;gap:6px" },
       h("button", { class: "danger", title: "Delete this mod for good (no undo)", onclick: () => deleteForGood(g.name, `/api/uninstalled/${encodeURIComponent(g.folder)}/delete`, draw) }, "Delete permanently"),
       h("button", { disabled: g.installed_again, title: g.installed_again ? "Restore is off: a copy of this mod is installed. Delete this older copy if you don't need it." : "Put it back (turned off)", onclick: async () => {

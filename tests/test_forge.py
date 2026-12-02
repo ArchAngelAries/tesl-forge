@@ -763,6 +763,18 @@ class OwnerHandsOn105(unittest.TestCase):
             self.assertIn(guard, code, "never a development copy or a game folder")
         self.assertIn("SameFolder(Pointer, Folder)", code, "the pointer goes only if it names this folder")
 
+    def test_uninstaller_leaves_a_linked_forge_folder(self):
+        """Forge 1.0.6: when Documents\\TESL Forge is a link or junction to another place, deleting it would delete what is
+        inside the link's target, outside Documents. The uninstaller treats it like a development copy: no question, kept."""
+        iss = (Path(__file__).resolve().parents[1] / "tools" / "installer" / "tesl-forge.iss").read_text(encoding="utf-8")
+        code = iss[iss.index("[Code]"):]
+        safe = code[code.index("function SafeToRemove"):code.index("end;", code.index("function SafeToRemove"))]
+        self.assertIn("not IsLinkedFolder(Folder)", safe, "a linked folder is never removed")
+        linked = code[code.index("function IsLinkedFolder"):code.index("function SafeToRemove")]
+        self.assertIn("FindFirst(Folder, FindRec)", linked, "the folder's own attributes are read")
+        self.assertIn("$400", linked, "FILE_ATTRIBUTE_REPARSE_POINT: a symbolic link or a junction")
+        self.assertIn("FindClose(FindRec)", linked)
+
     @unittest.skipUnless(shutil.which("node"), "node not installed")
     def test_unsaved_changes_banner_names_the_page_and_the_fields(self):
         js = (Path(__file__).resolve().parents[1] / "tesl_suite" / "web" / "app.js").read_text(encoding="utf-8")
@@ -903,7 +915,7 @@ state("a check that crashes", {"valid": r.get("valid"), "said": any("could not b
         self.assertEqual(box.count("finally { draw(); }"), 2, "a failed install (drop or link) still redraws Load order and the left list")
         self.assertIn('replace(/^\\w+Error: /, "")', box, "the Replace question has no Python error name")
         gone = js[js.index("const gone = (await api"):][:1800]
-        self.assertIn("Older copy, uninstalled ", gone)
+        self.assertIn("Older copy, ${g.label}", gone)
         self.assertIn("a copy of this mod is installed", gone)
 
 
@@ -1585,3 +1597,189 @@ class Removal(unittest.TestCase):
             status, r = self.call("/api/uninstalled")
             self.assertEqual(status, 200, r)
             self.assertIn("mods", r)
+
+
+class FirstPicturesAtOnce(unittest.TestCase):
+    """Forge 1.0.6: on a fresh data folder the Cards page asks for many thumbnails at once; some answered 400 once
+    (the first requests all built the asset index through one shared temporary file, and a picture could be read while
+    it was still being written). Every first request now gets its picture."""
+    CODE = r"""
+import io, json, sys, threading, time
+from unittest import mock
+from PIL import Image
+from tesl_suite import api, assets, cards, fsutil
+from tesl_suite.game import workspace
+
+def slow_catalog(game):
+    time.sleep(0.2)
+    return [{"id": i, "image": f"art{i}"} for i in range(1, 7)]
+def slow_index(game):   # as assets.load_index on a fresh data folder: build, then write the index file
+    time.sleep(0.2)
+    fsutil.atomic_write(workspace() / "asset-index.json", json.dumps({"entries": []}) * 2000)
+    return {"entries": [{"path": f"p{i}", "kind": "texture"} for i in range(1, 7)]}
+buf = io.BytesIO(); Image.new("RGB", (640, 640), (200, 30, 30)).save(buf, "PNG"); png = buf.getvalue()
+def slow_export(game, entries, out, naming=None):   # as UnityPy's save: the file appears before it is complete
+    f = out / (naming(entries[0]) + ".png")
+    with open(f, "wb") as h:
+        h.write(png[: len(png) // 2]); h.flush(); time.sleep(0.3); h.write(png[len(png) // 2 :])
+    return [{"file": str(f)}]
+errors, good = [], []
+def one(i):
+    try:
+        p = api.card_art(i, "thumb")
+        with Image.open(p) as im: im.load()
+        good.append(i)
+    except Exception as e:
+        errors.append(f"{type(e).__name__}: {e}")
+with mock.patch.object(api, "_game", return_value=object()), mock.patch.object(cards, "catalog", slow_catalog), \
+     mock.patch.object(assets, "load_index", slow_index), mock.patch.object(assets, "by_path", lambda idx: {e["path"]: e for e in idx["entries"]}), \
+     mock.patch.object(cards, "art_asset_paths", lambda image: ["p" + image[3:]]), mock.patch.object(assets, "export", slow_export):
+    ts = [threading.Thread(target=one, args=(i,)) for i in range(1, 7) for _ in range(4)]
+    [t.start() for t in ts]; [t.join() for t in ts]
+print(json.dumps({"good": len(good), "errors": sorted(set(errors))[:5]}))
+"""
+
+    def test_first_thumbnail_requests_at_once_all_get_their_picture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {k: v for k, v in os.environ.items() if not k.startswith("TESL_")}
+            env.update({"TESL_FORGE_HOME": tmp, "APPDATA": tmp})
+            r = subprocess.run([sys.executable, "-X", "utf8", "-c", self.CODE], env=env, capture_output=True, text=True,
+                               encoding="utf-8", cwd=str(Path(__file__).resolve().parent.parent))
+            self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+            out = json.loads(r.stdout.splitlines()[-1])
+        self.assertEqual(out, {"good": 24, "errors": []}, "24 first requests for 6 cards, all answered with a whole picture")
+
+
+class UninstalledCopiesApart(unittest.TestCase):
+    """Forge 1.0.6: copies of one mod uninstalled in the same minute (even the same second) can be told apart in
+    Uninstalled mods: each shows its version and, when needed, the seconds and a copy number."""
+    CODE = r"""
+import json
+from tesl_suite import removal
+from tesl_suite.game import workspace
+for folder, version in (("zz-twin-20261202-083105", "1.0.0"), ("zz-twin-20261202-083142", "1.0.0"),
+                        ("zz-twin-20261202-083142-2", "1.0.0"), ("zz-twin-20261202-083150", "1.1.0"), ("zz-solo-20261202-083142", "2.0.0")):
+    d = workspace() / "trash" / folder; d.mkdir(parents=True)
+    (d / "mod.json").write_text(json.dumps({"id": folder[:7], "name": folder[:7].title(), "version": version}), encoding="utf-8")
+print(json.dumps(removal.uninstalled()["mods"]))
+"""
+
+    def test_same_minute_copies_have_different_labels(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {k: v for k, v in os.environ.items() if not k.startswith("TESL_")}
+            env.update({"TESL_FORGE_HOME": tmp, "APPDATA": tmp})
+            r = subprocess.run([sys.executable, "-X", "utf8", "-c", self.CODE], env=env, capture_output=True, text=True,
+                               encoding="utf-8", cwd=str(Path(__file__).resolve().parent.parent))
+            self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+            rows = json.loads(r.stdout.splitlines()[-1])
+        shown = {m["folder"]: m.get("label") for m in rows}
+        twins = [shown[f] for f in shown if f.startswith("zz-twin")]
+        self.assertEqual(len(set(twins)), 4, f"every copy of zz-twin is labelled differently: {shown}")
+        self.assertTrue(all(lbl and "1.0" in lbl for lbl in twins), shown)
+        self.assertEqual(shown["zz-solo-20261202-083142"], "version 2.0.0, uninstalled 2026-12-02 08:31",
+                         "a copy with no twin keeps the short label")
+        self.assertEqual(shown["zz-twin-20261202-083150"], "version 1.1.0, uninstalled 2026-12-02 08:31:50")
+        self.assertTrue(all(re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}", m["uninstalled_at"]) for m in rows))
+        js = (Path(__file__).resolve().parent.parent / "tesl_suite" / "web" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("g.label", js[js.index("const gone = (await api"):][:1500], "Load order shows the label")
+
+
+class OldBackupsShown(unittest.TestCase):
+    """Forge 1.0.6: copies that Forge 1.0.4 and earlier moved to the hidden workspace/backups when a mod was replaced show
+    in Uninstalled mods, where they can be restored or deleted with the same checks as FRG-24."""
+    CODE = r"""
+import json
+from tesl_suite import mods, removal
+from tesl_suite.game import workspace
+def make(root, folder, mid, version):
+    d = workspace() / root / folder; d.mkdir(parents=True)
+    (d / "mod.json").write_text(json.dumps({"id": mid, "name": mid.title(), "version": version}), encoding="utf-8")
+    (d / "cards").mkdir(); (d / "cards" / "a.json").write_text("{}", encoding="utf-8")
+make("backups", "zz-old-1.0.0-20261120-101010", "zz-old", "1.0.0")
+make("backups", "zz-gone-0.9.0-20261121-111111", "zz-gone", "0.9.0")
+(workspace() / "backups" / "not-a-mod").mkdir()
+outside = workspace().parent / "outside-keep"; outside.mkdir(); (outside / "keep.txt").write_text("keep", encoding="utf-8")
+(outside / "mod.json").write_text(json.dumps({"id": "zz-link", "version": "1.0.0"}), encoding="utf-8")
+import _winapi; _winapi.CreateJunction(str(outside), str(workspace() / "backups" / "zz-link-1.0.0-20261122-121212"))
+listed = removal.uninstalled()["mods"]
+print(json.dumps({"step": "listed", "rows": listed}))
+r = removal.restore_mod("zz-old-1.0.0-20261120-101010")
+print(json.dumps({"step": "restored", "result": r, "installed": [m["id"] for m in mods.list_mods()],
+                  "left": (workspace() / "backups" / "zz-old-1.0.0-20261120-101010").exists()}))
+r = removal.delete_uninstalled("zz-gone-0.9.0-20261121-111111")
+print(json.dumps({"step": "deleted", "result": r, "left": (workspace() / "backups" / "zz-gone-0.9.0-20261121-111111").exists()}))
+for name in ("not-a-mod", "..", "../outside-keep", "outside-keep", "zz-link-1.0.0-20261122-121212"):
+    try:
+        removal.delete_uninstalled(name); out = "deleted"
+    except ValueError:
+        out = "refused"
+    print(json.dumps({"step": "refuse " + name, "result": out}))
+print(json.dumps({"step": "kept", "outside": (outside / "keep.txt").is_file(), "not_a_mod": (workspace() / "backups" / "not-a-mod").is_dir()}))
+"""
+
+    def test_old_backups_listed_restorable_and_deletable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"; home.mkdir()
+            env = {k: v for k, v in os.environ.items() if not k.startswith("TESL_")}
+            env.update({"TESL_FORGE_HOME": str(home), "APPDATA": tmp})
+            r = subprocess.run([sys.executable, "-X", "utf8", "-c", self.CODE], env=env, capture_output=True, text=True,
+                               encoding="utf-8", cwd=str(Path(__file__).resolve().parent.parent))
+            self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+            steps = {s["step"]: s for s in map(json.loads, r.stdout.splitlines())}
+        rows = {m["folder"]: m for m in steps["listed"]["rows"]}
+        self.assertEqual(sorted(rows), ["zz-gone-0.9.0-20261121-111111", "zz-old-1.0.0-20261120-101010"], "both old copies listed, nothing else")
+        self.assertEqual(rows["zz-old-1.0.0-20261120-101010"]["label"], "version 1.0.0, replaced 2026-11-20 10:10 (kept by an earlier version of Forge)")
+        self.assertEqual((steps["restored"]["result"]["mod"], steps["restored"]["left"]), ("zz-old", False))
+        self.assertIn("zz-old", steps["restored"]["installed"])
+        self.assertEqual((steps["deleted"]["result"]["mod"], steps["deleted"]["left"]), ("zz-gone", False))
+        for name in ("not-a-mod", "..", "../outside-keep", "outside-keep", "zz-link-1.0.0-20261122-121212"):
+            self.assertEqual(steps["refuse " + name]["result"], "refused", name)
+        self.assertEqual((steps["kept"]["outside"], steps["kept"]["not_a_mod"]), (True, True))
+
+
+class BorrowAndKeywordTogether(unittest.TestCase):
+    """Forge 1.0.6: a card that borrows rules and gets a keyword such as Ignores Guards in the same step gets the keyword's
+    sentence in its text (new cards, Edit, and Edit's "Use the template's rules as they are")."""
+    TRAINER = KeywordChanges.TRAINER
+    ON = KeywordChanges.ON
+
+    @needs_game
+    def test_new_card_borrowing_rules_with_a_keyword(self):
+        with TempMod(copy=False) as mid:
+            mods.new_card(GAME, mid, "Both", "Fiery Imp", rules_from="Fifth Legion Trainer", keywords={"Ignores Guards": True})
+            self.assertEqual(KeywordChanges._card(mid, "Both")["Description"], self.ON + self.TRAINER)
+
+    @needs_game
+    def test_edit_borrowing_rules_with_a_keyword(self):
+        from tesl_suite import edits
+        kws = KeywordChanges._edit_screen_keywords("Ignores Guards")
+        with TempMod(copy=False) as mid:
+            slug = mods.new_card(GAME, mid, "Later", "Fiery Imp")["card"]["slug"]
+            edits.edit(GAME, mid, "card", slug, {"rules_from": "Fifth Legion Trainer", "keywords": kws})
+            c = KeywordChanges._card(mid, "Later")
+            self.assertEqual(c["Description"], self.ON + self.TRAINER)
+            self.assertEqual(c["_mod"]["rules_from"], "Fifth Legion Trainer")
+            trainer = mods.new_card(GAME, mid, "Own", "Fifth Legion Trainer")["card"]
+            edits.edit(GAME, mid, "card", trainer["slug"], {"rules_from": str(trainer["template"] if "template" in trainer else
+                                                                              KeywordChanges._card(mid, "Own")["_mod"]["template"]), "keywords": kws})
+            self.assertEqual(KeywordChanges._card(mid, "Own")["Description"], self.ON + self.TRAINER, "the template's rules as they are")
+            edits.edit(GAME, mid, "card", slug, {"rules_from": "Fifth Legion Trainer", "keywords": kws, "text": "My own words."})
+            self.assertEqual(KeywordChanges._card(mid, "Later")["Description"], "My own words.", "written text always wins")
+
+
+class RunsOnPython310(unittest.TestCase):
+    """The zip says Python 3.10 or newer: no call that only exists from Python 3.12 (Path.is_junction, os.path.isjunction)."""
+
+    def test_no_junction_calls_from_python_312(self):
+        root = Path(__file__).resolve().parents[1] / "tesl_suite"
+        found = [f"{p.relative_to(root)}:{n}" for p in root.rglob("*.py") for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1)
+                 if re.search(r"\bis_?junction\s*\(", line)]
+        self.assertEqual(found, [], "use fsutil.is_link instead (works on Python 3.10)")
+
+    def test_is_link_sees_junctions_and_plain_folders(self):
+        import _winapi
+        with tempfile.TemporaryDirectory() as tmp:
+            target, link, plain = Path(tmp) / "target", Path(tmp) / "link", Path(tmp) / "plain"
+            target.mkdir(); plain.mkdir()
+            _winapi.CreateJunction(str(target), str(link))
+            self.assertEqual((fsutil.is_link(link), fsutil.is_link(plain), fsutil.is_link(Path(tmp) / "missing")), (True, False, False))

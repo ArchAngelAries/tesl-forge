@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import os
 import re
 import threading
 import time
@@ -58,12 +59,16 @@ from .game import find_install, workspace
 WEB = Path(__file__).parent / "web"
 LOCK = threading.RLock()          # one write at a time (mod files)
 EXPORT = threading.Lock()         # bundle reads (UnityPy) one at a time: parallel previews of one bundle failed
+THUMBS = threading.Lock()         # card thumbnails are made one at a time
+LOAD = threading.RLock()          # the game, card catalog and asset index load once, even when the first requests come at once
 _state: dict = {}
 
 
 def _game():
     if "game" not in _state:
-        _state["game"] = find_install(_state.get("game_path"))
+        with LOAD:
+            if "game" not in _state:
+                _state["game"] = find_install(_state.get("game_path"))
     return _state["game"]
 
 
@@ -78,13 +83,17 @@ def save_settings(changes: dict) -> dict:
 
 def _catalog() -> list[dict]:
     if "catalog" not in _state:
-        _state["catalog"] = cards.catalog(_game())
+        with LOAD:
+            if "catalog" not in _state:
+                _state["catalog"] = cards.catalog(_game())
     return _state["catalog"]
 
 
 def _index() -> dict:
     if "index" not in _state:
-        _state["index"] = assets.load_index(_game())
+        with LOAD:
+            if "index" not in _state:
+                _state["index"] = assets.load_index(_game())
     return _state["index"]
 
 
@@ -246,18 +255,24 @@ def card_art(card_id: int, size: str) -> Path | None:
         if entry is None:
             return None
         with EXPORT:
-            if not full.is_file():
-                res = assets.export(_game(), [entry], _cache("card-art"), naming=lambda e: str(card_id))
+            if not full.is_file():   # exported under another name and moved in whole: a request never reads half a picture
+                res = assets.export(_game(), [entry], _cache("card-art"), naming=lambda e: f"{card_id}.part")
                 if not res or "file" not in res[0]:
                     return None
+                os.replace(res[0]["file"], full)
     if size != "thumb":
         return full
     thumb = _cache("card-thumbs") / f"{card_id}.jpg"
     if not thumb.is_file():
-        from PIL import Image
-        im = Image.open(full).convert("RGB")
-        im.thumbnail((320, 320))
-        im.save(thumb, quality=86)
+        with THUMBS:   # made once and moved in whole; a thumbnail being read is never replaced (Windows refuses that read)
+            if not thumb.is_file():
+                from PIL import Image
+                with Image.open(full) as src:
+                    im = src.convert("RGB")
+                im.thumbnail((320, 320))
+                part = thumb.with_name(f"{card_id}.part.jpg")
+                im.save(part, quality=86)
+                os.replace(part, thumb)
     return thumb
 
 
