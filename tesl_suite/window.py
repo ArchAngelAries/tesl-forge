@@ -25,6 +25,26 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
+def _app_port(folder: Path) -> int:
+    """The same local address on every launch, so the window's own storage (tour seen, theme, text size, drafts), which is
+    kept per address, is still there next time. A new port only if another program has taken it; that one is kept."""
+    saved = folder / "app-port.txt"
+    try:
+        port = int(saved.read_text(encoding="utf-8").strip())
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", port))
+        return port
+    except (OSError, ValueError):
+        pass
+    port = _free_port()
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        saved.write_text(str(port), encoding="utf-8")
+    except OSError:
+        pass
+    return port
+
+
 def _taskbar_identity() -> None:
     """Own taskbar entry and icon (not Python's)."""
     if sys.platform == "win32":
@@ -41,6 +61,22 @@ def remember_game_dir(path: str) -> None:
 
 
 PICK_TITLE = "TESL Forge: choose your The Elder Scrolls Legends game folder"
+_WINDOW = None   # the app's own window; None when the app runs in a browser (tesl serve)
+
+
+def can_pick_folder() -> bool:
+    return _WINDOW is not None
+
+
+def pick_folder(start: str | None = None) -> str | None:
+    """The system's folder picker in the app's own window (Settings > Browse); None if nothing was chosen."""
+    import webview
+    if _WINDOW is None:
+        raise ValueError("Browse needs the TESL Forge window; in a browser, type the folder.")
+    picked = _WINDOW.create_file_dialog(webview.FileDialog.FOLDER, directory=start or "")
+    if isinstance(picked, (list, tuple)):
+        picked = picked[0] if picked else None
+    return str(picked) if picked else None
 
 
 def _libraries() -> list:
@@ -99,7 +135,8 @@ def main(game_path: str | None = None, debug: bool = False) -> int:
     from .game import first_run_setup
     _taskbar_identity()
     first_run_setup()
-    port = _free_port()
+    from .game import workspace
+    port = _app_port(workspace())
     threading.Thread(target=api.serve, args=(port, False, game_path), daemon=True).start()
     url = f"http://127.0.0.1:{port}/"
     for _ in range(100):   # wait until the local API answers
@@ -113,7 +150,8 @@ def main(game_path: str | None = None, debug: bool = False) -> int:
         (workspace() / "app-url.txt").write_text(url, encoding="utf-8")
     except OSError:
         pass
-    window = webview.create_window("TESL Forge", url, width=1440, height=920, min_size=(960, 640), background_color="#15171c")
+    global _WINDOW
+    window = _WINDOW = webview.create_window("TESL Forge", url, width=1440, height=920, min_size=(960, 640), background_color="#15171c")
     try:
         webview.start(_ask_for_game, window, icon=str(ICON), debug=debug, private_mode=False, storage_path=str(workspace() / "webview"))
     finally:

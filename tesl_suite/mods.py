@@ -261,6 +261,7 @@ def new_card(game: GameInstall, mod_id: str, name: str, template: str, cost=None
         for field in ("TriggeredEffects", "Auras", "ActionPlayInformation"):
             card[field] = []
         card["ActivatedAbility"] = {"TargetingType": "NoTarget", "TargetSelectors": [], "AbilityGroups": []}
+        card["Description"] = ""      # no ability text for a keyword's sentence to keep
     composed = None
     if abilities is not None or keywords:
         from . import rules
@@ -348,11 +349,32 @@ def deck_entries(game: GameInstall, cards_spec, originals: dict | None = None) -
     return out
 
 
+def merged_entries(entries: list[tuple[dict, int]]) -> list[tuple[dict, int]]:
+    """One entry per card, as a saved deck must be: the game fails on a deck that lists a card twice, and the copy limit
+    counts all its copies together."""
+    out: dict[int, tuple[dict, int]] = {}
+    for card, count in entries:
+        cid = card["ResourceId"]["Id"]
+        out[cid] = (card, count + (out[cid][1] if cid in out else 0))
+    return list(out.values())
+
+
+def merged_deck_cards(cards: list[dict]) -> list[dict]:
+    """A stored deck's entries with one entry per card (copies added together), as new entries: the stored deck is unchanged."""
+    out: dict[int, dict] = {}
+    for e in cards:
+        if e["id"] in out:
+            out[e["id"]]["count"] += e["count"]
+        else:
+            out[e["id"]] = dict(e)
+    return list(out.values())
+
+
 def new_deck(game: GameInstall, mod_id: str, name: str, cards_spec, art_card: str | None = None, description: str = "") -> dict:
     read_mod(mod_id)
     originals = _original_cards(game)
     entries = []
-    for card, count in deck_entries(game, cards_spec, originals):
+    for card, count in merged_entries(deck_entries(game, cards_spec, originals)):
         if not collectible(card):
             raise ValueError(f"'{card['Name']}' is a token or other non-collectible card; the game marks decks containing it as invalid.")
         entries.append({"id": card["ResourceId"]["Id"], "name": card["Name"], "count": count})
@@ -375,7 +397,8 @@ _TYPES: dict = {}
 
 
 def known_types(game: GameInstall) -> set[str]:
-    raw = Path(game.original_rules)
+    from .game import card_data
+    raw = Path(card_data(game))
     key = (str(raw), raw.stat().st_mtime)
     if key not in _TYPES:
         import gzip
@@ -393,6 +416,8 @@ KEYWORD_LINES = {"Guard": "Taunt", "Breakthrough": "Breakthrough", "Charge": "Ch
 def validate(game: GameInstall, mod_id: str) -> dict:
     meta = read_mod(mod_id)
     errors, warnings = [], []
+    from . import compat as _compat
+    warnings += _compat.newer_engine_notes(_compat.features(mod_id))
     originals = _original_cards(game)
     types = known_types(game)
     ids = {}
@@ -424,8 +449,13 @@ def validate(game: GameInstall, mod_id: str) -> dict:
         for e in d.get("cards", []):
             if e["id"] not in originals and e["id"] not in mod_ids:
                 errors.append(f"deck {p.stem}: card {e.get('name')} ({e['id']}) not found")
+        combined = merged_deck_cards(d.get("cards", []))
+        if len(combined) < len(d.get("cards", [])):
+            ids_seen = [e["id"] for e in d["cards"]]
+            names_twice = [e.get("name") or str(e["id"]) for e in combined if ids_seen.count(e["id"]) > 1]
+            warnings.append(f"deck {p.stem}: lists {', '.join(names_twice)} more than once (the game can fail on this); edit and save the deck to combine them")
         resolved = []
-        for e in d.get("cards", []):
+        for e in combined:
             card = originals.get(e["id"]) or own_by_id.get(e["id"])
             if card:
                 resolved.append((card, e["count"]))
@@ -440,8 +470,13 @@ def validate(game: GameInstall, mod_id: str) -> dict:
     aerr, awarn = avatars.check(mod_id)
     errors += aerr; warnings += awarn
     errors += avatars.check_extras(mod_id)
-    from . import modes
+    from . import modes, titles
     errors += modes.check(mod_id)
+    errors += titles.check(mod_id)
+    from . import menus as _menus
+    errors += _menus.check(mod_id)
+    from . import set_icons
+    errors += [n for n in set_icons.check(mod_id) if n.startswith("error")]
     from . import stories
     errors += stories.check(mod_id)
     from . import translations

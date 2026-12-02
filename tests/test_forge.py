@@ -6,10 +6,13 @@ sample mod, other mods or the enabled-mod list. Tests that need the game's card 
 """
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
 import shutil
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -117,6 +120,877 @@ class Starters(unittest.TestCase):
             self.assertTrue(all(e["id"] in dst or e["id"] not in src for e in deck["cards"]), "deck points at the copy's cards")
             mode = json.loads((mods.mod_dir(mid) / "modes" / "modes.json").read_text(encoding="utf-8"))["modes"][0]
             self.assertEqual(mode.get("ai"), f"{mid}/draugr-warlord")
+
+
+class GameModeTiles(unittest.TestCase):
+    """Game modes appear as tiles in the game's Play > Solo Play > Game Modes; a mode can carry its own tile art."""
+    def test_tile_art_saved_kept_removed_and_checked(self):
+        from PIL import Image
+        from tesl_suite import modes
+        with TempMod(copy=False) as mid:
+            src = Path(tempfile.mkdtemp(prefix="forge-mode-art-")) / "wide.png"
+            Image.new("RGB", (900, 500), (40, 90, 160)).save(src)
+            r = modes.save_mode(None, mid, "Tile Test", "Short line. More text.", image=str(src))
+            art = mods.mod_dir(mid) / r["mode"]["image"]
+            self.assertEqual(r["mode"]["image"], "modes/art/tile-test.png")
+            with Image.open(art) as im:
+                self.assertEqual(im.size, modes.TILE_SIZE)
+            self.assertEqual(modes.save_mode(None, mid, "Tile Test", "changed")["mode"].get("image"), "modes/art/tile-test.png", "re-saving keeps the art")
+            self.assertNotIn("image", modes.save_mode(None, mid, "Tile Test", "no art", image="")["mode"])
+            modes.save_mode(None, mid, "Tile Test", "art again", image=str(src))
+            art.unlink()
+            self.assertTrue(any("tile art" in e for e in modes.check(mid)), "missing tile art is reported")
+            with self.assertRaises(ValueError):
+                modes.save_mode(None, mid, "Other", image=str(src.parent / "missing.png"))
+            self.assertFalse((mods.mod_dir(mid) / "modes" / "art" / "other.png").exists(), "a refused save writes no art")
+            shutil.rmtree(src.parent, ignore_errors=True)
+
+
+class SetIcons(unittest.TestCase):
+    def test_save_default_remove_and_check(self):
+        from PIL import Image
+        from tesl_suite import removal, set_icons
+        with TempMod(copy=True) as mid:
+            info = set_icons.set_icon_info(mid)
+            self.assertFalse(info["has_icon"]); self.assertEqual(info["shown"], "default badge")
+            self.assertTrue(any("no set icon" in n for n in set_icons.check(mid)), "a mod with cards and no icon gets a note")
+            src = Path(tempfile.mkdtemp(prefix="forge-seticon-")) / "wide.png"
+            try:
+                Image.new("RGBA", (300, 200), (200, 10, 10, 255)).save(src)
+                r = set_icons.save_set_icon(mid, str(src))
+                self.assertTrue(r["has_icon"])
+                with Image.open(mods.mod_dir(mid) / "art" / "set-icon.png") as im:
+                    self.assertEqual(im.size, (128, 128)); self.assertEqual(im.mode, "RGBA")
+            finally:
+                shutil.rmtree(src.parent, ignore_errors=True)
+            self.assertEqual(set_icons.check(mid), [])
+            d = set_icons.default_set_icon(mid)
+            self.assertEqual(d["letters"], "TC", "initials of 'Test copy'")
+            with Image.open(mods.mod_dir(mid) / "art" / "set-icon.png") as im:
+                self.assertEqual(im.size, (128, 128))
+                self.assertEqual(im.getpixel((1, 1))[3], 0, "transparent corner")
+                self.assertGreater(max(im.getpixel((x, 64))[3] for x in range(0, 20)), 200, "the ring is drawn")
+            self.assertEqual(set_icons.default_set_icon(mid, "sk")["letters"], "SK")
+            self.assertEqual(removal.remove_item(mid, "set_icon", "-")["removed"], "set-icon")
+            self.assertFalse(set_icons.set_icon_info(mid)["has_icon"])
+            with self.assertRaises(ValueError):
+                set_icons.remove_set_icon(mid)
+
+
+class CardRules(unittest.TestCase):
+    """Nexus reports on Forge 1.0.3: FRG-10 (an action's play effect on a creature), FRG-11 (ignores Guards), FRG-12 (stat labels, text)."""
+
+    @needs_game
+    def test_play_ability_on_a_creature_becomes_summon(self):
+        from tesl_suite import rules
+        find = lambda ref: mods.find_card(GAME, ref)
+        creature = copy.deepcopy(find("Fifth Legion Trainer")); creature["Name"] = "Grove Keeper"
+        out = rules.compose(creature, [{"card": "Blessing of the Grove", "ability": "play:0", "params": {}}], None, find)
+        self.assertEqual(creature["ActionPlayInformation"], [], "a creature runs no action play info")
+        self.assertEqual(len(creature["TriggeredEffects"]), 1)
+        t = creature["TriggeredEffects"][0]
+        self.assertEqual(t["TriggerType"], "Summon"); self.assertEqual(t["ClientTargetingType"], "NoTarget")
+        self.assertEqual(t["EffectGroup"], find("Blessing of the Grove")["ActionPlayInformation"][0]["EffectGroup"])
+        self.assertTrue(out["text"].startswith("<b><color=E9E0CD>Summon:</color></b> Gain 2 health"), out["text"])
+        self.assertTrue(any("Summon" in n for n in out["notes"]))
+        action = copy.deepcopy(find("Blessing of the Grove"))
+        rules.compose(action, [{"card": "Blessing of the Grove", "ability": "play:0", "params": {}}], None, find)
+        self.assertEqual(len(action["ActionPlayInformation"]), 1, "an action keeps its play ability")
+        targeted = copy.deepcopy(find("Fifth Legion Trainer"))
+        rules.compose(targeted, [{"card": "A Night to Remember", "ability": "play:0", "params": {}}], None, find)
+        self.assertEqual(targeted["TriggeredEffects"][0]["ClientTargetingType"], "OptionalTarget", "a required target becomes optional on Summon")
+
+    @needs_game
+    def test_ignores_guards_keyword_and_sentences(self):
+        from tesl_suite import rules
+        dragon = mods.find_card(GAME, "Blood Dragon")
+        kw = rules.keywords_of(dragon)
+        self.assertTrue(kw.get("Ignores Guards") and kw.get("Attacks either lane"), kw)
+        card = copy.deepcopy(mods.find_card(GAME, "Fifth Legion Trainer"))
+        out = rules.compose(card, [], {"Ignores Guards": True, "Guard": True}, lambda ref: mods.find_card(GAME, ref))
+        self.assertTrue(any(a["Name"] == "IgnoreTaunt" and a["Value"] is True for a in card["EntityAttributes"]))
+        self.assertNotIn("Guard<", out["text"], "the game draws Guard itself; the originals' texts never name it")
+        self.assertEqual(out["text"], "Ignores Guards.")
+        out = rules.compose(card, [], {"Ignores Guards": True, "Attacks either lane": True}, lambda ref: mods.find_card(GAME, ref))
+        self.assertEqual(out["text"], "Ignores Guards and may attack creatures in any lane.", "Blood Dragon's own words")
+
+    def test_other_numbers_never_rewrite_a_side_of_the_power_and_health_pair(self):
+        # Nexus (1.0.3): stepping a value down through 0 rewrote the health side ("+1/+0" became "+1/+1")
+        from tesl_suite.rules import _retext
+        text, notes = "Other friendly creatures in this lane have +1/+0.", []
+        self.assertEqual(_retext(text, [(0, 3, "Times applied")], notes, "x"), text)
+        self.assertEqual(_retext(text, [(1, 3, "Times applied")], notes, "x"), text)
+        self.assertEqual(len(notes), 2, "the player is told to check the text")
+        self.assertEqual(_retext("Gain +2 magicka and +1/+0.", [(2, 5, "Amount")], [], "x"), "Gain +5 magicka and +1/+0.")
+        self.assertEqual(_retext("Give it +10/+10.", [(10, 4, "Times applied")], [], "x"), "Give it +10/+10.")
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node to run the app's own input handler")
+    def test_app_number_field_keeps_the_power_and_health_pair(self):
+        js = (Path(__file__).resolve().parents[1] / "tesl_suite" / "web" / "app.js").read_text(encoding="utf-8")
+        start = js.index('const before = p.now; p.now = inp.value === ""')
+        script = ("const f = new Function('p', 'inp', 'r', 'sel', 'textEl', " + json.dumps(js[start:js.index("draw(); };", start)]) + ");"
+                  "const run = (label, values) => { const p = {value: 1, now: 1, label}, r = {text: 'They have +1/+0.'};"
+                  "for (const v of values) f(p, {value: String(v)}, r, {}, {}); return r.text; };"
+                  "console.log(JSON.stringify([run('Times applied', [0, 3]), run('Power change', [0, -1, -2]), run('Health change', [-1])]));")
+        out = subprocess.run([shutil.which("node"), "-e", script], capture_output=True, text=True, check=True).stdout
+        self.assertEqual(json.loads(out), ["They have +1/+0.", "They have -2/+0.", "They have +1/-1."])
+
+    @needs_game
+    def test_stat_labels_and_text_follow_signed_changes(self):
+        from tesl_suite import rules
+        find = lambda ref: mods.find_card(GAME, ref)
+        labels = [p["label"] for a in rules.abilities_of(find("Orc Clan Captain")) for p in a["params"]]
+        self.assertEqual(labels, ["Times applied", "Power change"])
+        key = ".".join(map(str, next(p for a in rules.abilities_of(find("Fifth Legion Trainer")) for p in a["params"])["path"]))
+        card = copy.deepcopy(find("Fifth Legion Trainer"))
+        out = rules.compose(card, [{"card": "Fifth Legion Trainer", "ability": "triggered:0", "params": {key: 2}}], None, find)
+        self.assertIn("give it +2/+0", out["text"])
+        out = rules.compose(card, [{"card": "Fifth Legion Trainer", "ability": "triggered:0", "params": {key: -1}}], None, find)
+        self.assertIn("give it -1/+0", out["text"])
+        self.assertEqual(rules._retext("Other creatures have +1/+1.", [(1, 3, "Health change")], [], "x"), "Other creatures have +1/+3.")
+        self.assertEqual(rules._retext("Deal 2 damage.", [(2, 4, "Damage")], [], "x"), "Deal 4 damage.")
+
+
+class Menus(unittest.TestCase):
+    def test_entries_screens_tiles_checked_against_the_engine(self):
+        from PIL import Image
+        from tesl_suite import menus, removal
+        with TempMod(copy=True) as mid:
+            mode = f"{mid}/skyrim-brawl"
+            art = Path(tempfile.mkdtemp(prefix="forge-menu-")) / "a.png"
+            try:
+                Image.new("RGB", (800, 400), (30, 60, 90)).save(art)
+                menus.save_screen(mid, "Challenges")
+                menus.save_screen(mid, "Hard Ones")
+                t = menus.save_tile(mid, "challenges", "Skyrim Brawl", f"mode:{mode}", "Loot and wind", image=str(art))
+                self.assertEqual(t["tile"]["image"], "art/challenges-skyrim-brawl.png")
+                with Image.open(mods.mod_dir(mid) / "ui" / t["tile"]["image"]) as im:
+                    self.assertEqual(im.size, menus.TILE_SIZE)
+                menus.save_tile(mid, "challenges", "All modes", "modes")
+                menus.save_tile(mid, "challenges", "Harder", to_screen="Hard Ones")
+                menus.save_tile(mid, "hard-ones", "Next week", "modes", locked="Unlocks next week")
+                e = menus.save_entry(mid, "Challenges", subtitle="Hand-made fights", screen="challenges")
+                self.assertEqual(e["entry"]["screen"], "challenges"); self.assertEqual(e["entry"]["place"], "play.solo")
+                for bad in (lambda: menus.save_tile(mid, "challenges", "X", "mode:nope/none"), lambda: menus.save_tile(mid, "challenges", "X", "screen:missing"),
+                            lambda: menus.save_tile(mid, "challenges", "X", "open"), lambda: menus.save_entry(mid, "X", place="profile.tabs", action="modes"),
+                            lambda: menus.save_tile(mid, "challenges", "Self", to_screen="challenges")):
+                    with self.assertRaises(ValueError):
+                        bad()
+                self.assertEqual(menus.check(mid), [])
+                self.assertIn("menus", compat.features(mid))
+                self.assertEqual(compat.required_engine(["menus"]), 0)
+                data = json.loads((mods.mod_dir(mid) / "ui" / "menus.json").read_text(encoding="utf-8"))
+                self.assertEqual([t["action"] for t in data["screens"][0]["tiles"]], [f"mode:{mode}", "modes", "screen:hard-ones"])
+                self.assertEqual(menus.move_tile(mid, "challenges", "harder", 0)["order"], ["harder", "skyrim-brawl", "all-modes"])
+                r = menus.remove_screen(mid, "hard-ones")
+                self.assertEqual(r["still_open_it"], ["challenges/harder"])
+                self.assertTrue(any("no screen hard-ones" in x for x in menus.check(mid)), "validation catches the dangling tile")
+                self.assertEqual(removal.remove_item(mid, "menu_tile", "harder", {"screen": "challenges"})["removed"], "harder")
+                self.assertEqual(menus.check(mid), [])
+                self.assertEqual(removal.remove_item(mid, "menu_entry", "challenges")["removed"], "challenges")
+            finally:
+                shutil.rmtree(art.parent, ignore_errors=True)
+
+
+class CardVoiceLoudness(unittest.TestCase):
+    def test_lines_are_levelled_to_the_game_and_adjusted(self):
+        from tesl_suite import sounds
+        from tesl_suite.settings import find_tool
+        if not find_tool("ffmpeg"):
+            self.skipTest("ffmpeg not installed")
+        import subprocess
+        with TempMod(copy=True) as mid:
+            card = mods.mod_cards(mid)[0]["Name"]
+            quiet = Path(tempfile.mkdtemp(prefix="forge-quiet-")) / "quiet.wav"
+            try:   # a quiet 1.5 s voice-like tone, about -38 LUFS (as a reported "plays much quieter" file)
+                subprocess.run([find_tool("ffmpeg"), "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=220:duration=1.5",
+                                "-af", "volume=-35dB", str(quiet)], check=True)
+                r = sounds.card_voice(mid, card, "Play", str(quiet))
+                self.assertTrue(r["level"]["levelled"]); self.assertLess(r["level"]["lufs_before"], -30)
+                self.assertAlmostEqual(r["level"]["lufs"], sounds.GAME_LOUDNESS_LUFS, delta=1.5)
+                r = sounds.card_voice(mid, card, "Attack", str(quiet), volume_db=-6)
+                self.assertAlmostEqual(r["level"]["lufs"], sounds.GAME_LOUDNESS_LUFS - 6, delta=1.5)
+                r = sounds.card_voice(mid, card, "Death", str(quiet), level=False)
+                self.assertFalse(r["level"]["levelled"])
+                out = sounds.level_card_voices(mid, 3, card=card, line="Death")
+                self.assertEqual(len(out["lines"]), 1); self.assertAlmostEqual(out["lines"][0]["lufs"], sounds.GAME_LOUDNESS_LUFS + 3, delta=1.5)
+            finally:
+                shutil.rmtree(quiet.parent, ignore_errors=True)
+
+
+class PicturesWithoutFmod(unittest.TestCase):
+    """FRG-18: the Windows app ships without fmod.dll. Pictures don't need it; only the game's own sounds do."""
+    CODE = """
+import json, sys, tempfile
+from pathlib import Path
+from tesl_suite import api, assets, audio_support, replace
+game = api._game()
+entries = assets.load_index(game)["entries"]
+picture = next(e for e in entries if e["kind"] == "texture" and "/Cards/Visuals/" in e["path"])
+sound = next(e for e in entries if e["kind"] == "audio" and e["path"].endswith("PlaymatIntro.ogg"))
+out = Path(tempfile.mkdtemp(prefix="forge-fmod-"))
+info = replace.original_info(game, picture)
+pic = assets.export(game, [picture], out / "a")[0]
+snd = assets.export(game, [sound], out / "b")[0]
+print(json.dumps({"picture": "file" in pic and Path(pic["file"]).stat().st_size > 1000, "picture_error": pic.get("error"), "info": bool(info),
+                  "sound": bool(snd.get("files")), "sound_error": snd.get("error"), "available": audio_support.apply()}))
+import shutil; shutil.rmtree(out, ignore_errors=True)
+"""
+
+    def run_with(self, **env):
+        e = {k: v for k, v in os.environ.items() if k != "PYFMODEX_DLL_PATH"}
+        r = subprocess.run([sys.executable, "-X", "utf8", "-c", self.CODE], env={**e, **env}, capture_output=True, text=True, encoding="utf-8",
+                           cwd=str(Path(__file__).resolve().parent.parent))
+        self.assertEqual(r.returncode, 0, r.stderr[-1500:])
+        return json.loads(r.stdout.strip().splitlines()[-1])
+
+    @needs_game
+    def test_a_picture_loads_without_fmod_and_a_sound_says_why_it_cannot(self):
+        r = self.run_with(PYFMODEX_DLL_PATH=str(Path(tempfile.gettempdir()) / "no-such-fmod.dll"))
+        self.assertTrue(r["picture"], r["picture_error"]); self.assertTrue(r["info"])
+        self.assertFalse(r["sound"]); self.assertIn("game-audio support", r["sound_error"])
+
+    @needs_game
+    def test_sounds_still_decode_after_a_picture_when_fmod_is_there(self):
+        from tesl_suite import audio_support
+        if audio_support._bundled() is None:
+            self.skipTest("fmod.dll is not installed here")
+        r = self.run_with()
+        self.assertTrue(r["picture"], r["picture_error"]); self.assertTrue(r["available"], "still found after a picture was read")
+        self.assertTrue(r["sound"], r["sound_error"])
+
+
+class EditInBuilder(unittest.TestCase):
+    @needs_game
+    def test_build_is_exposed_and_an_edit_recomposes(self):
+        from tesl_suite import edits, rules
+        with TempMod(copy=False) as mid:
+            trainer = mods.find_card(GAME, "Fifth Legion Trainer")
+            key = ".".join(map(str, rules.abilities_of(trainer)[0]["params"][0]["path"]))
+            spec = [{"card": "Fifth Legion Trainer", "ability": "triggered:0", "params": {key: 2}}]
+            mods.new_card(GAME, mid, "Drill Sergeant", "Fifth Legion Trainer", abilities=spec, keywords={"Guard": True})
+            row = next(c for c in api.mod_detail(mid)["cards"] if c["name"] == "Drill Sergeant")
+            self.assertEqual(row["build"]["abilities"], spec); self.assertEqual(row["build"]["keywords"], {"Guard": True})
+            self.assertEqual(row["build"]["template_name"], "Fifth Legion Trainer")
+            # what the builder sends on Save: the abilities with a changed number, every keyword (Guard off, Ignores Guards on)
+            kws = {label: (0 if kind == "int" else False) for label, _, kind in rules.KEYWORDS}
+            kws["Ignores Guards"] = True
+            r = edits.edit(GAME, mid, "card", row["slug"], {"abilities": [{**spec[0], "params": {key: 3}}], "keywords": kws, "cost": 4})
+            self.assertIn("+3/+0", r["card"]["text"]); self.assertIn("Ignores Guards.", r["card"]["text"]); self.assertNotIn(">Guard<", r["card"]["text"])
+            c = next(x for x in mods.mod_cards(mid) if x["Name"] == "Drill Sergeant")
+            attrs = {a["Name"]: a.get("Value") for a in c["EntityAttributes"]}
+            self.assertEqual((attrs.get("Taunt"), attrs.get("IgnoreTaunt"), attrs.get("ManaCost")), (False, True, 4))
+            self.assertEqual(c["_mod"]["abilities"][0]["params"][key], 3, "the build is kept for the next edit")
+
+
+class KeywordChanges(unittest.TestCase):
+    """A keyword change never replaces a card's rules or drops its ability text: Edit, the API and command line, and new cards."""
+    TRAINER = "When you summon another creature, give it +1/+0."
+    ON = "Ignores Guards.<br>"
+
+    @staticmethod
+    def _card(mid, name):
+        return next(c for c in mods.mod_cards(mid) if c["Name"] == name)
+
+    @staticmethod
+    def _rules(card):
+        return copy.deepcopy({k: card.get(k) for k in (*mods.RULE_FIELDS, "MechanicsEntries")})
+
+    @staticmethod
+    def _edit_screen_keywords(*on):
+        from tesl_suite import rules   # the Edit screen sends every keyword, not only the changed one
+        return {label: 0 if kind == "int" else label in on for label, _, kind in rules.KEYWORDS}
+
+    @needs_game
+    def test_borrowed_rules_stay(self):
+        from tesl_suite import edits
+        with TempMod(copy=False) as mid:
+            slug = mods.new_card(GAME, mid, "Borrower", "Fiery Imp", rules_from="Fifth Legion Trainer")["card"]["slug"]
+            before = self._rules(self._card(mid, "Borrower"))
+            for kws in ({"Guard": True}, self._edit_screen_keywords("Guard", "Ignores Guards")):
+                edits.edit(GAME, mid, "card", slug, {"keywords": kws})
+                c = self._card(mid, "Borrower")
+                self.assertEqual(self._rules(c), before)
+                self.assertEqual(c["_mod"]["rules_from"], "Fifth Legion Trainer")
+            self.assertEqual(c["Description"], self.ON + self.TRAINER)
+
+    @needs_game
+    def test_template_rules_keep_their_text_on_again_and_off(self):
+        from tesl_suite import edits
+        with TempMod(copy=False) as mid:
+            slug = mods.new_card(GAME, mid, "Keeper", "Fifth Legion Trainer")["card"]["slug"]
+            before = self._rules(self._card(mid, "Keeper"))
+            on, off = self._edit_screen_keywords("Ignores Guards"), self._edit_screen_keywords()
+            for kws, text in ((on, self.ON + self.TRAINER), (on, self.ON + self.TRAINER), (off, self.TRAINER)):
+                edits.edit(GAME, mid, "card", slug, {"keywords": kws})
+                c = self._card(mid, "Keeper")
+                self.assertEqual(c["Description"], text)
+                self.assertEqual(self._rules(c), before)
+            edits.edit(GAME, mid, "card", slug, {"keywords": {"Guard": True}})
+            self.assertIs(self._card(mid, "Keeper")["_mod"]["keywords"]["Ignores Guards"], False, "the other keywords stay saved")
+
+    @needs_game
+    def test_own_abilities_and_written_text_stay(self):
+        from tesl_suite import edits
+        spec = [{"card": "Fifth Legion Trainer", "ability": "triggered:0", "params": {}}]
+        with TempMod(copy=False) as mid:
+            slug = mods.new_card(GAME, mid, "Custom", "Fiery Imp", text="My own words.", abilities=spec)["card"]["slug"]
+            before = self._rules(self._card(mid, "Custom"))
+            edits.edit(GAME, mid, "card", slug, {"keywords": {"Guard": True}})
+            c = self._card(mid, "Custom")
+            self.assertEqual((self._rules(c), c["_mod"]["abilities"], c["Description"]), (before, spec, "My own words."))
+            edits.edit(GAME, mid, "card", slug, {"keywords": {"Ignores Guards": True}})
+            self.assertEqual(self._card(mid, "Custom")["Description"], self.ON + "My own words.")
+            edits.edit(GAME, mid, "card", slug, {"keywords": {"Ward": True}, "text": "New words."})
+            self.assertEqual(self._card(mid, "Custom")["Description"], "New words.", "text given with the change wins")
+
+    @needs_game
+    def test_changed_original_keeps_its_changed_rules(self):
+        from tesl_suite import changes, edits
+        with TempMod(copy=False) as mid:
+            changes.change_card(GAME, mid, "Cloudrest Illusionist")
+            edits.edit_card(GAME, mid, "Cloudrest Illusionist", rules_from="Fifth Legion Trainer")
+            read = lambda: changes._entries(mid)[0][1]
+            before = self._rules(read())
+            edits.edit(GAME, mid, "card", "Cloudrest Illusionist", {"keywords": {"Ignores Guards": True}})
+            self.assertEqual((self._rules(read()), read()["Description"]), (before, self.ON + self.TRAINER))
+
+    @needs_game
+    def test_command_line_edit(self):
+        with TempMod(copy=False) as mid:
+            slug = mods.new_card(GAME, mid, "Typed", "Fiery Imp", rules_from="Fifth Legion Trainer")["card"]["slug"]
+            before = self._rules(self._card(mid, "Typed"))
+            out = subprocess.run([sys.executable, "-X", "utf8", "-m", "tesl_suite.cli", "mod", "edit", mid, "card", slug, "--set", 'keywords={"Ignores Guards": true}'],
+                                 cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            c = self._card(mid, "Typed")
+            self.assertEqual((self._rules(c), c["Description"]), (before, self.ON + self.TRAINER))
+
+    @needs_game
+    def test_new_card_on_its_templates_rules(self):
+        with TempMod(copy=False) as mid:
+            r = mods.new_card(GAME, mid, "Fresh", "Fifth Legion Trainer", keywords={"Ignores Guards": True})
+            self.assertEqual(r["card"]["text"], self.ON + self.TRAINER)
+            self.assertEqual(self._card(mid, "Fresh")["TriggeredEffects"], mods.find_card(GAME, "Fifth Legion Trainer")["TriggeredEffects"])
+            r = mods.new_card(GAME, mid, "Bare", "Fifth Legion Trainer", no_rules=True, keywords={"Ignores Guards": True})
+            self.assertEqual(r["card"]["text"], "Ignores Guards.", "a card with no rules gets no ability text back")
+            r = mods.new_card(GAME, mid, "Dragon", "Blood Dragon", keywords={"Ignores Guards": True, "Attacks either lane": True})
+            self.assertEqual(r["card"]["text"], mods.find_card(GAME, "Blood Dragon")["Description"], "already on: not said twice")
+
+    def _js(self, start, end, script):
+        js = (Path(__file__).resolve().parents[1] / "tesl_suite" / "web" / "app.js").read_text(encoding="utf-8")
+        i = js.index(start)
+        return json.loads(subprocess.run([shutil.which("node"), "-e", script.replace("CODE", json.dumps(js[i:js.index(end, i)]))],
+                                         capture_output=True, text=True, check=True).stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_builder_preview_keeps_the_templates_text(self):
+        out = self._js("const autoText = () => {", "const draw = () => {",
+                       "const run = (rules, on) => new Function('sel', CODE + ';return autoText()')({rules, keywords: {'Ignores Guards': on}, template: {text: 'Own text.'}});"
+                       "console.log(JSON.stringify([run(null, true), run(null, false), run([{text: 'Other.'}], true)]));")
+        self.assertEqual(out, ["Ignores Guards.\nOwn text.", "Own text.", "Ignores Guards.\nOther."])
+
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_edit_screen_sends_abilities_only_when_they_changed(self):
+        out = self._js("if (sel.rulesTouched || sel.keywordsTouched) {", "if (f.text.value !== sel.loadedText)",
+                       "const run = s => { const body = {}; new Function('sel', 'body', 'kwDefs', CODE)({keywords: {Guard: true}, template: {id: 7}, ...s}, body, [{label: 'Guard'}]); return body; };"
+                       "const rules = [{card: 5, ability: 'triggered:0', params: []}];"
+                       "console.log(JSON.stringify([run({rules, keywordsTouched: true}), run({rules: null, keywordsTouched: true}),"
+                       "run({rules, rulesTouched: true}), run({rules: null, rulesTouched: true}), run({rules})]));")
+        kw = {"keywords": {"Guard": True}}
+        self.assertEqual(out, [kw, kw, {**kw, "abilities": [{"card": "5", "ability": "triggered:0", "params": {}}]}, {**kw, "rules_from": "7"}, {}])
+
+    @needs_game
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_edit_uses_the_rules_card_when_the_voice_was_moved(self):
+        imp, trainer = (mods.find_card(GAME, n)["ResourceId"]["Id"] for n in ("Fiery Imp", "Fifth Legion Trainer"))
+        with TempMod(copy=False) as mid:
+            slug = mods.new_card(GAME, mid, "Moved", "Fifth Legion Trainer")["card"]["slug"]
+            pick = lambda: self._js("sel.template = { id: b.", "tLabel.textContent", "const sel = {}, b = " +
+                                    json.dumps(next(c for c in api.mod_detail(mid)["cards"] if c["name"] == "Moved")["build"]) +
+                                    "; new Function('sel', 'b', 'c', CODE)(sel, b, {id: 1}); console.log(JSON.stringify(sel.template.id));")
+            self.assertEqual(pick(), trainer, "voice not moved: the template")
+            path = mods.mod_dir(mid) / "cards" / f"{slug}.json"
+            card = json.loads(path.read_text(encoding="utf-8"))
+            card["_mod"].update({"template": imp, "rules_template": trainer})   # the voice moved to Fiery Imp
+            path.write_text(json.dumps(card), encoding="utf-8")
+            self.assertEqual(pick(), trainer, "never the voice's card")
+
+
+class OwnerHandsOn(unittest.TestCase):
+    """What the owner's hands-on found in 1.0.4: FRG-19 (no card data in the installed app) and FRG-20 (Open over Export)."""
+
+    def test_card_data_comes_from_the_plugin_or_the_development_pointer(self):
+        from tesl_suite import game
+        rel = Path("data") / "original-rules" / "card-rule-graphs.jsonl.gz"
+
+        def make(folder):
+            (folder / rel).parent.mkdir(parents=True)
+            (folder / rel).write_bytes(b"x")
+            return str(folder / rel)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            root, roaming = tmp / "game", tmp / "roaming"
+            (root / game.DATA_FOLDER / "StreamingAssets").mkdir(parents=True)
+            roaming.mkdir()
+            find = lambda: game.find_install(str(root)).original_rules
+            with mock.patch.dict(os.environ, {"APPDATA": str(roaming)}):
+                self.assertIsNone(find(), "no card data anywhere")
+                # a player: the full plugin, no pointer
+                player = make(root / "BepInEx" / "plugins" / "TESLOffline")
+                self.assertEqual(find(), player)
+                # a development PC: the pointer the engine's build writes comes first
+                dev = make(tmp / "checkout")
+                (roaming / "TESL Everlasting").mkdir()
+                (roaming / "TESL Everlasting" / "dev-root.txt").write_text(str(tmp / "checkout"), encoding="utf-8")
+                self.assertEqual(find(), dev)
+
+    def test_missing_card_data_says_where_forge_looked_and_what_to_do(self):
+        from tesl_suite import cards, game
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "My Game"
+            (root / game.DATA_FOLDER / "StreamingAssets").mkdir(parents=True)
+            (Path(tmp) / "roaming").mkdir()
+            with mock.patch.dict(os.environ, {"APPDATA": str(Path(tmp) / "roaming")}):
+                install = game.find_install(str(root))
+            for call in (lambda: cards.load_sets(install), lambda: mods.known_types(install)):
+                with self.assertRaises(FileNotFoundError) as caught:
+                    call()
+                message = str(caught.exception)
+                self.assertIn(str(root / "BepInEx" / "plugins" / "TESLOffline" / "data"), message)
+                self.assertIn("install TESL: Everlasting in that game folder", message)
+                self.assertIn("Settings > Extra game folders", message)
+                self.assertNotIn("original-rules", message, "plain words, not a file inside the data folder")
+
+    def test_uses_the_game_folder_that_has_everlasting(self):
+        """The owner's case: a plain Steam copy is found first, and a second copy with Everlasting is an extra folder."""
+        from tesl_suite import game
+        rel = Path("BepInEx") / "plugins" / "TESLOffline" / "data" / "original-rules" / "card-rule-graphs.jsonl.gz"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+
+            def folder(name, everlasting):
+                root = tmp / name
+                (root / game.DATA_FOLDER / "StreamingAssets").mkdir(parents=True)
+                if everlasting:
+                    (root / rel).parent.mkdir(parents=True)
+                    (root / rel).write_bytes(b"x")
+                return root
+
+            steam, extra, extra2 = folder("steam", False), folder("extra", True), folder("extra2", True)
+            plain2, missing = folder("plain2", False), tmp / "not-a-game"
+            (tmp / "roaming").mkdir()
+            cases = [([steam, extra], extra), ([extra, steam], extra), ([steam, extra, extra2], extra),
+                     ([missing, steam, extra], extra), ([steam, plain2], steam), ([missing, plain2], plain2)]
+            with mock.patch.dict(os.environ, {"APPDATA": str(tmp / "roaming")}):
+                for order, want in cases:
+                    with mock.patch.object(game, "_candidates", lambda order=order: list(order)):
+                        found = game.find_install()
+                    self.assertEqual(found.root, str(want), [p.name for p in order])
+                    self.assertEqual(found.original_rules is not None, (want / rel).is_file())
+                # a folder named on the command line is used as it is
+                self.assertEqual(game.find_install(str(steam)).root, str(steam))
+
+    def test_saving_settings_switches_the_game_without_a_restart(self):
+        from tesl_suite import api, settings
+        kept = dict(api._state)
+        try:
+            api._state.update({"game": "old", "catalog": ["old"], "index": {"old": 1}, "game_path": None})
+            with mock.patch.object(settings, "save", lambda changes: {"game_dirs": changes.get("game_dirs", [])}):
+                api.save_settings({"game_dirs": ["x"]})
+            self.assertFalse({"game", "catalog", "index"} & set(api._state), "the next request finds the game again")
+            js = (Path(__file__).resolve().parents[1] / "tesl_suite" / "web" / "app.js").read_text(encoding="utf-8")
+            save = js[js.index('api("/api/settings", { method: "POST"'):]
+            self.assertIn('"#game-path"', save[:600], "the game shown follows the new choice")
+            self.assertIn("Forge uses the first game folder that has TESL: Everlasting", js)
+        finally:
+            api._state.clear(); api._state.update(kept)
+
+    def test_the_app_keeps_its_address_between_launches(self):
+        """FRG-22: the tour, theme and text size are kept per address in the window's storage, so the address must not
+        change from one launch to the next."""
+        import socket
+        from tesl_suite import window
+        with tempfile.TemporaryDirectory() as tmp:
+            first = window._app_port(Path(tmp))
+            self.assertEqual(window._app_port(Path(tmp)), first, "the same address on the next launch")
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as busy:   # another program took it
+                busy.bind(("127.0.0.1", first))
+                busy.listen(1)
+                other = window._app_port(Path(tmp))
+            self.assertNotEqual(other, first)
+            self.assertEqual(window._app_port(Path(tmp)), other, "the new address is kept from then on")
+
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_load_order_row_has_a_column_for_every_item(self):
+        js = (Path(__file__).resolve().parents[1] / "tesl_suite" / "web" / "app.js").read_text(encoding="utf-8")
+        start = js.index('h("div", { class: "row", style: `grid-template-columns:32px')
+        row = js[start:js.index('"Open")', start) + len('"Open"))')]
+        script = ("const h = (tag, attrs, ...kids) => ({ style: (attrs || {}).style, kids });"
+                  "const row = new Function('h', 'i', 'id', 'info', 'meta', 'cls', 'skipped', 'enabled', 'return ' + " + json.dumps(row) + ")"
+                  "(h, 0, 'a', null, {}, null, true, ['a']);"
+                  "console.log(JSON.stringify([row.style.split('grid-template-columns:')[1].split(';')[0], row.kids.length]));")
+        columns, items = json.loads(subprocess.run([shutil.which("node"), "-e", script], capture_output=True, text=True, check=True).stdout)
+        columns = re.sub(r"repeat\((\d+), *auto\)", lambda m: " ".join(["auto"] * int(m.group(1))), columns)
+        self.assertEqual(len(re.sub(r"\([^)]*\)", "", columns).split()), items, "fewer columns than items puts Open on top of Export")
+
+
+class OwnerHandsOn105(unittest.TestCase):
+    """The owner's second 1.0.5 hands-on: FRG-23 Browse, FRG-24 Delete permanently, FRG-25 the unsaved-changes banner."""
+
+    def test_browse_opens_the_folder_picker_only_in_the_app_window(self):
+        from tesl_suite import window
+        self.assertFalse(window.can_pick_folder(), "no window (tesl serve in a browser): no Browse")
+
+        class FakeWindow:
+            def __init__(self, answer): self.answer, self.asked = answer, []
+            def create_file_dialog(self, kind, directory=""): self.asked.append((kind, directory)); return self.answer
+
+        for answer, want in ((("C:\\Games\\TESL",), "C:\\Games\\TESL"), ("D:\\TESL", "D:\\TESL"), (None, None), ((), None)):
+            fake = FakeWindow(answer)
+            with mock.patch.object(window, "_WINDOW", fake):
+                self.assertTrue(window.can_pick_folder())
+                self.assertEqual(window.pick_folder(), want)
+                self.assertEqual(len(fake.asked), 1)
+        js = (Path(__file__).resolve().parents[1] / "tesl_suite" / "web" / "app.js").read_text(encoding="utf-8")
+        settings = js[js.index("VIEWS.settings = "):js.index("VIEWS.translations = ")]
+        self.assertEqual(settings.count("browse("), 2, "a Browse button for each folder list")
+        self.assertIn('"/api/pick-folder"', settings)
+        self.assertIn("type the folder", settings, "in a browser the page says why there is no Browse")
+
+    def _home(self, tmp):
+        """A scratch Forge home: two installed mods, two uninstalled copies, their trash entries and history."""
+        from tesl_suite import removal
+        home = Path(tmp)
+        (home / "mods").mkdir(); (home / "workspace" / "trash").mkdir(parents=True)
+
+        def mod(folder, mid):
+            folder.mkdir(parents=True)
+            (folder / "mod.json").write_text(json.dumps({"id": mid, "name": mid.title()}), encoding="utf-8")
+            (folder / "cards").mkdir(); (folder / "cards" / "a.json").write_text("{}", encoding="utf-8")
+
+        def history(mid, trashed_name):
+            trashed = home / "workspace" / "trash" / trashed_name
+            trashed.write_text("old", encoding="utf-8")
+            step = home / "workspace" / "history" / mid / "undo" / "20261201-120000-000000.json"
+            step.parent.mkdir(parents=True)
+            step.write_text(json.dumps({"label": "x", "time": "t", "files": [
+                {"kind": "trash", "mod": mid, "path": str(home / "mods" / mid / "x.json"), "trashed": str(trashed)}]}), encoding="utf-8")
+            return trashed
+
+        mod(home / "workspace" / "trash" / "gone-mod-20261201-120000", "gone-mod")
+        mod(home / "workspace" / "trash" / "other-gone-20261201-120000", "other-gone")
+        mod(home / "mods" / "keep-me", "keep-me")
+        mod(home / "mods" / "spare", "spare")
+        files = {"gone": history("gone-mod", "20261201-110000-000001-gone-mod-x.json"),
+                 "keep": history("keep-me", "20261201-110000-000002-keep-me-x.json"),
+                 "spare": history("spare", "20261201-110000-000003-spare-x.json")}
+        patches = [mock.patch.object(removal, "MODS", home / "mods"), mock.patch.object(removal, "workspace", lambda: home / "workspace"),
+                   mock.patch.object(removal, "_enabled_dirs", lambda: [str((home / "mods" / "keep-me").resolve())])]
+        return home, files, patches
+
+    def test_delete_permanently_removes_only_that_mod(self):
+        from tesl_suite import removal
+        with tempfile.TemporaryDirectory() as tmp:
+            home, files, patches = self._home(tmp)
+            with patches[0], patches[1], patches[2]:
+                before = {p: p.read_bytes() for p in home.rglob("*") if p.is_file()}
+                r = removal.delete_uninstalled("gone-mod-20261201-120000")
+                self.assertEqual(r["mod"], "gone-mod")
+                self.assertFalse((home / "workspace" / "trash" / "gone-mod-20261201-120000").exists())
+                self.assertFalse(files["gone"].exists(), "its trash entries go too")
+                self.assertFalse((home / "workspace" / "history" / "gone-mod").exists(), "and its history")
+                self.assertEqual([m["id"] for m in removal.uninstalled()["mods"]], ["other-gone"])
+                # an installed mod that is turned off
+                removal.delete_mod("spare")
+                self.assertFalse((home / "mods" / "spare").exists())
+                self.assertFalse(files["spare"].exists())
+                self.assertFalse((home / "workspace" / "history" / "spare").exists())
+                # never an enabled mod, an unknown one, or a path outside the mod's own folder
+                for bad in (lambda: removal.delete_mod("keep-me"), lambda: removal.delete_mod("nope"),
+                            lambda: removal.delete_uninstalled("nope"), lambda: removal.delete_uninstalled(".."),
+                            lambda: removal.delete_mod("../mods"), lambda: removal.delete_uninstalled("../history")):
+                    with self.assertRaises(ValueError):
+                        bad()
+                after = {p: p.read_bytes() for p in home.rglob("*") if p.is_file()}
+                gone = {p for p in before if p not in after}
+                self.assertTrue(all("gone-mod" in str(p) or "spare" in str(p) for p in gone), gone)
+                self.assertTrue(all(after[p] == before[p] for p in after), "nothing else changed")
+
+    def test_delete_permanently_keeps_history_while_the_same_id_is_installed(self):
+        from tesl_suite import removal
+        with tempfile.TemporaryDirectory() as tmp:
+            home, files, patches = self._home(tmp)
+            (home / "workspace" / "trash" / "keep-me-20261201-120000").mkdir()
+            (home / "workspace" / "trash" / "keep-me-20261201-120000" / "mod.json").write_text(json.dumps({"id": "keep-me"}), encoding="utf-8")
+            with patches[0], patches[1], patches[2]:
+                removal.delete_uninstalled("keep-me-20261201-120000")
+                self.assertTrue(files["keep"].exists())
+                self.assertTrue((home / "workspace" / "history" / "keep-me").is_dir())
+
+    def test_delete_permanently_never_touches_the_program_folder(self):
+        from tesl_suite import removal
+        with tempfile.TemporaryDirectory() as tmp:
+            home, files, patches = self._home(tmp)
+            with patches[0], patches[1], patches[2], mock.patch.object(removal, "CODE_ROOT", home):
+                with self.assertRaises(ValueError):   # a checkout keeps its mods (and the sample's source) in its own folder
+                    removal.delete_mod("spare")
+                self.assertTrue((home / "mods" / "spare").is_dir())
+
+    def test_delete_permanently_in_the_app_cli_api_and_mcp(self):
+        root = Path(__file__).resolve().parents[1] / "tesl_suite"
+        js = (root / "web" / "app.js").read_text(encoding="utf-8")
+        self.assertEqual(js.count('"Delete permanently"'), 2, "uninstalled mods and installed mods that are off")
+        self.assertIn("can't be undone", js)
+        self.assertIn('p[2] == "delete"', (root / "api.py").read_text(encoding="utf-8"))
+        self.assertIn("delete_uninstalled", (root / "cli.py").read_text(encoding="utf-8"))
+        self.assertIn('"delete_mod_permanently"', (root / "mcp_server.py").read_text(encoding="utf-8"))
+
+    def test_uninstaller_asks_before_removing_the_forge_data(self):
+        """The owner's choice at uninstall: keep (the default) or remove Documents\\TESL Forge. Read from the script: the
+        real uninstaller isn't run here."""
+        iss = (Path(__file__).resolve().parents[1] / "tools" / "installer" / "tesl-forge.iss").read_text(encoding="utf-8")
+        code = iss[iss.index("[Code]"):]
+        self.assertIn("MB_DEFBUTTON2", code, "No (keep) is the default answer")
+        self.assertIn("can''t be undone", code)
+        self.assertIn("Documents\\TESL Forge", code, "it says where the data is kept")
+        self.assertIn("ExpandConstant('{userdocs}\\TESL Forge')", code, "the folder comes from the installer's own constant")
+        self.assertNotIn("GetEnv", code, "never a path from the environment")
+        self.assertEqual(code.count("DelTree("), 1, "only that one folder is deleted")
+        self.assertIn("if UninstallSilent() then", code, "a silent uninstall keeps the data")
+        for guard in ("tesl_suite", ".git", "The Elder Scrolls Legends_Data", "BepInEx"):
+            self.assertIn(guard, code, "never a development copy or a game folder")
+        self.assertIn("SameFolder(Pointer, Folder)", code, "the pointer goes only if it names this folder")
+
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_unsaved_changes_banner_names_the_page_and_the_fields(self):
+        js = (Path(__file__).resolve().parents[1] / "tesl_suite" / "web" / "app.js").read_text(encoding="utf-8")
+        block = js[js.index("const Drafts = {"):js.index("\n};\n", js.index("const Drafts = {")) + 3]
+        script = ("const state = { mod: null, view: 'settings', mods: [{ id: 'my-mod', name: 'My Mod' }] }; const h = () => ({});"
+                  "const toast = () => {}; const document = { querySelector: s => s.includes('settings') ? { textContent: 'Settings' } : null };"
+                  "const store = { 'forge.draft._.settings': 1, 'forge.draft.my-mod.cards': 1, 'forge.draft.old-mod.cards': 1,"
+                  "  'forge.draft._.nopage': 1, 'forge.draft.my-mod.story.intro': 1, 'forge.draft.old-mod.story.intro': 1, 'forge.theme': 1 };"
+                  "const localStorage = { removeItem: k => delete store[k] }; Object.defineProperty(localStorage, 'keys', { value: () => Object.keys(store) });"
+                  + block +
+                  "const el = (label, value) => ({ value, labels: [{ textContent: label }], getAttribute: () => null });"
+                  "const d = { count: 3, values: ['C:/Games/TESL', '', 'x'] };"
+                  "const out = { changed: Drafts.changed(d, [el('Extra game folders', ''), el('Extra Steam folders', ''), el('ffmpeg', 'x')]),"
+                  "  wrongShape: Drafts.changed(d, [el('a', '')]), page: Drafts.pageName() };"
+                  "Drafts.prune(['my-mod'], ['settings', 'cards', 'welcome'], Object.keys(store)); out.kept = Object.keys(store).sort();"
+                  "console.log(JSON.stringify(out));")
+        out = json.loads(subprocess.run([shutil.which("node"), "-e", script], capture_output=True, text=True, check=True).stdout)
+        self.assertEqual(out["changed"], ["Extra game folders"])
+        self.assertIsNone(out["wrongShape"], "a draft that no longer fits its page is dropped")
+        self.assertEqual(out["page"], "Settings")
+        self.assertEqual(out["kept"], ["forge.draft._.settings", "forge.draft.my-mod.cards", "forge.draft.my-mod.story.intro", "forge.theme"])
+        watch = block[block.index("watch(main)"):]
+        self.assertIn("this.pageName()", watch)
+        self.assertIn("changed.join", watch)
+        self.assertIn("focus", watch, "Restore takes you to the first changed field")
+
+
+class InstallAgain(unittest.TestCase):
+    """FRG-27: installing a mod whose id is already there never leaves two installed copies (owner, 1.0.5 hands-on)."""
+    CODE = r"""
+import json, shutil, sys, zipfile
+from pathlib import Path
+from tesl_suite import mods, packages, removal
+src = Path(sys.argv[1])
+
+def package(name, card, version="1.0.0"):
+    d = src / name / "zz-again"
+    (d / "cards").mkdir(parents=True)
+    (d / "mod.json").write_text(json.dumps({"id": "zz-again", "name": "Again", "version": version}), encoding="utf-8")
+    (d / "cards" / "a.json").write_text(card, encoding="utf-8")
+    z = src / (name + ".zip")
+    with zipfile.ZipFile(z, "w") as f:
+        for p in d.rglob("*"):
+            f.write(p, p.relative_to(src / name).as_posix())
+    return str(z)
+
+one, two, three = package("one", '{"v": 1}'), package("two", '{"v": 2}'), package("three", '{"v": 3}', "1.1.0")
+def state(step, r=None):
+    card = mods.mod_dir("zz-again") / "cards" / "a.json"
+    print(json.dumps({"step": step, "installed": [m["id"] for m in mods.list_mods()], "enabled": [m["id"] for m in mods.list_mods() if m["enabled"]],
+                      "card": card.read_text(encoding="utf-8") if card.is_file() else None,
+                      "uninstalled": [m["id"] for m in removal.uninstalled()["mods"]], "result": r}))
+
+packages.install(one)
+mods.set_enabled("zz-again", True, force=True)
+r = packages.install(one); state("enabled, same zip", {"unchanged": r.get("unchanged")})
+try:
+    packages.install(two); state("enabled, other zip without force", "not refused")
+except ValueError as e:
+    state("enabled, other zip without force", "refused: " + str(e))
+r = packages.install(two, force=True); state("enabled, other zip replaced", {"kept_as": bool((r.get("replaced") or {}).get("kept_as")),
+                                                                         "note": "is now under Uninstalled mods" in (r.get("note") or "")})
+mods.set_enabled("zz-again", False)
+r = packages.install(three); state("off, newer zip", {"kept_as": bool((r.get("replaced") or {}).get("kept_as"))})
+packages.uninstall("zz-again")
+r = packages.install(three); state("uninstalled, same zip", {"restored": bool(r.get("restored"))})
+packages.uninstall("zz-again")
+r = packages.install(package("four", '{"v": 4}', "1.2.0")); state("uninstalled, other zip", {"restored": bool(r.get("restored"))})
+print(json.dumps({"step": "labels", "note": r.get("note"), "dates": [m.get("uninstalled_at") for m in removal.uninstalled()["mods"]]}))
+# a replacement that fails partway leaves the installed mod exactly as it was
+from unittest import mock
+mods.set_enabled("zz-again", True, force=True)
+before = sorted(removal.uninstalled()["mods"], key=lambda m: m["folder"])
+five = package("five", '{"v": 5}', "2.0.0")
+for name, patch in (("moving the old copy fails", mock.patch.object(Path, "rename", side_effect=OSError("locked"))),
+                    ("copying the new one fails", mock.patch.object(shutil, "copytree", side_effect=OSError("disk full")))):
+    with patch:
+        try:
+            packages.install(five); outcome = "not refused"
+        except Exception as e:
+            outcome = "refused"
+    state(name, {"outcome": outcome, "same_uninstalled": sorted(removal.uninstalled()["mods"], key=lambda m: m["folder"]) == before})
+# a mod whose check crashes is still installed, and the answer says so (it used to be an error with the mod installed)
+from tesl_suite import api
+with mock.patch.object(api, "_game", return_value=object()), mock.patch.object(mods, "validate", side_effect=KeyError("ResourceId")):
+    r = packages.install(package("six", '{"v": 6}', "3.0.0"))
+state("a check that crashes", {"valid": r.get("valid"), "said": any("could not be checked" in e for e in r.get("errors") or [])})
+"""
+
+    def test_installing_again_replaces_or_restores_never_duplicates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home, src = Path(tmp) / "home", Path(tmp) / "src"
+            home.mkdir(); src.mkdir()
+            env = {k: v for k, v in os.environ.items() if not k.startswith("TESL_")}
+            env.update({"TESL_FORGE_HOME": str(home), "APPDATA": str(Path(tmp))})
+            r = subprocess.run([sys.executable, "-X", "utf8", "-c", self.CODE, str(src)], env=env, capture_output=True, text=True,
+                               encoding="utf-8", cwd=str(Path(__file__).resolve().parent.parent))
+            self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+            steps = {s["step"]: s for s in map(json.loads, r.stdout.splitlines())}
+        same = steps["enabled, same zip"]
+        self.assertEqual((same["result"], same["installed"], same["enabled"], same["uninstalled"]), ({"unchanged": True}, ["zz-again"], ["zz-again"], []),
+                         "the same zip again: already installed, nothing changed")
+        self.assertIn("refused", steps["enabled, other zip without force"]["result"], "a different copy of the same version asks first")
+        rep = steps["enabled, other zip replaced"]
+        self.assertEqual((rep["card"], rep["enabled"], rep["uninstalled"], rep["result"]), ('{"v": 2}', ["zz-again"], ["zz-again"], {"kept_as": True, "note": True}),
+                         "replaced, still enabled; the old copy is in Uninstalled mods")
+        off = steps["off, newer zip"]
+        self.assertEqual((off["card"], off["enabled"], len(off["uninstalled"])), ('{"v": 3}', [], 2), "replaced, still off")
+        back = steps["uninstalled, same zip"]
+        self.assertEqual((back["card"], back["installed"], len(back["uninstalled"]), back["result"]), ('{"v": 3}', ["zz-again"], 2, {"restored": True}),
+                         "the same files as an uninstalled copy: that copy comes back instead of a second one")
+        other = steps["uninstalled, other zip"]
+        for name in ("moving the old copy fails", "copying the new one fails"):
+            s = steps[name]
+            self.assertEqual((s["result"], s["card"], s["enabled"]), ({"outcome": "refused", "same_uninstalled": True}, '{"v": 4}', ["zz-again"]),
+                             name + ": the installed mod stays as it was, still enabled, and nothing is added to Uninstalled mods")
+        crash = steps["a check that crashes"]
+        self.assertEqual((crash["result"], crash["card"], crash["enabled"]), ({"valid": False, "said": True}, '{"v": 6}', ["zz-again"]),
+                         "installed, listed and reported as not checked, instead of an error with the mod installed anyway")
+        labels = steps["labels"]
+        self.assertIn("older copy you uninstalled earlier is still kept under Uninstalled mods", labels["note"])
+        self.assertIn("delete it there", labels["note"])
+        self.assertTrue(all(re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}", d or "") for d in labels["dates"]), labels["dates"])
+        self.assertEqual((other["card"], other["installed"], len(other["uninstalled"]), other["result"]), ('{"v": 4}', ["zz-again"], 3, {"restored": False}),
+                         "a different zip: installed, and the uninstalled copies stay in Uninstalled mods")
+
+    def test_load_order_and_install_refresh_the_left_mods_list(self):
+        """FRG-26: every change on Load order re-reads the left MODS list; the list never comes from the window's storage."""
+        js = (Path(__file__).resolve().parents[1] / "tesl_suite" / "web" / "app.js").read_text(encoding="utf-8")
+        page = js[js.index("// ---- Load order & compatibility"):]
+        page = page[page.index("const draw = async () => {"):]
+        self.assertLess(page.index("loadMods()"), page.index('api("/api/compat")'), "Load order's redraw also refreshes the left list")
+        load = js[js.index("async function loadMods()"):js.index("function go(")]
+        self.assertNotIn("localStorage", load)
+        self.assertIn('api("/api/mods")', load)
+        box = js[js.index("const installBox"):js.index("const gone = (await api")]
+        self.assertIn("Already installed: nothing changed.", box)
+        self.assertEqual(box.count("finally { draw(); }"), 2, "a failed install (drop or link) still redraws Load order and the left list")
+        self.assertIn('replace(/^\\w+Error: /, "")', box, "the Replace question has no Python error name")
+        gone = js[js.index("const gone = (await api"):][:1800]
+        self.assertIn("Older copy, uninstalled ", gone)
+        self.assertIn("a copy of this mod is installed", gone)
+
+
+class BuildKeepsTheLastBuild(unittest.TestCase):
+    def test_the_last_build_is_copied_aside_before_pyinstaller_runs(self):
+        import importlib.util
+        from unittest import mock
+        path = Path(__file__).resolve().parents[1] / "tools" / "build_installer.py"
+        if not path.is_file():
+            self.skipTest("the build script isn't in this package")
+        spec = importlib.util.spec_from_file_location("forge_build_installer", path)
+        bi = importlib.util.module_from_spec(spec); spec.loader.exec_module(bi)
+
+        class Stop(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp).resolve()
+            exe = out / "forge-build" / "dist" / "TESL Forge" / "TESL Forge.exe"
+            exe.parent.mkdir(parents=True)
+            kept = lambda: sorted(p.relative_to(out).as_posix() for p in out.rglob("TESL Forge.exe") if p != exe)
+
+            def build():
+                with mock.patch.object(sys, "argv", ["build_installer.py", "--out", str(out)]), \
+                        mock.patch.object(bi.subprocess, "run", side_effect=Stop):   # stops where PyInstaller would start
+                    self.assertRaises(Stop, bi.main)
+
+            build()
+            self.assertEqual(kept(), [], "nothing built yet, nothing to keep")
+            exe.write_bytes(b"first")
+            build(); build()
+            self.assertEqual(len(kept()), 1, "the same build is kept once")
+            self.assertEqual((out / kept()[0]).read_bytes(), b"first")
+            exe.write_bytes(b"second"); os.utime(exe, (1_700_000_000, 1_700_000_000))
+            build()
+            self.assertEqual(sorted((out / k).read_bytes() for k in kept()), [b"first", b"second"], "an older copy is never replaced")
+            exe.write_bytes(b"third"); os.utime(exe, (1_600_000_000, 1_600_000_000))
+            with mock.patch.object(sys, "argv", ["build_installer.py", "--out", str(out)]), \
+                    mock.patch.object(bi.shutil, "copytree", side_effect=OSError("disk full")), mock.patch.object(bi.subprocess, "run") as run:
+                self.assertRaises(OSError, bi.main)
+                run.assert_not_called()   # no copy, no build
+            self.assertEqual(exe.read_bytes(), b"third")
+
+
+class ModCardsInPicker(unittest.TestCase):
+    @needs_game
+    def test_card_search_includes_mod_cards_on_request(self):
+        with TempMod(copy=True) as mid:
+            name = mods.mod_cards(mid)[0]["Name"]
+            plain = api.card_query({"q": name, "collectible": "0"})
+            withmods = api.card_query({"q": name, "collectible": "0", "art": "1", "mods": "1"})
+            self.assertFalse(any(c.get("mod") == mid for c in plain["cards"]), "originals only by default")
+            hit = [c for c in withmods["cards"] if c.get("mod") == mid]
+            self.assertTrue(hit, "a mod card is found with mods=1")
+            self.assertEqual(hit[0]["set"], "Mod_" + mid)
+            self.assertTrue(api.card_query({"q": str(hit[0]["id"]), "mods": "1"})["cards"], "found by id (the rule editor shows its name)")
+
+
+class PlayerTitles(unittest.TestCase):
+    def test_save_list_remove_check_and_feature(self):
+        from tesl_suite import compat, titles
+        with TempMod(copy=False) as mid:
+            r = titles.save_title(mid, "the Wanderer", "Walk every road.", "Epic", starting=True)
+            self.assertEqual(r["game_key"], f"mod.{mid}.title.the-wanderer")
+            self.assertEqual(r["reward_entry"], "title:the Wanderer")
+            titles.save_title(mid, "the Wanderer", "changed", "Legendary")
+            self.assertEqual([t["rarity"] for t in titles.list_titles(mid)["titles"]], ["Legendary"], "same name replaces")
+            with self.assertRaises(ValueError):
+                titles.save_title(mid, "Other", rarity="Mythic")
+            with self.assertRaises(ValueError):
+                titles.save_title(mid, "the wanderer", id_="second")
+            self.assertIn("titles", compat.features(mid))
+            self.assertEqual(compat.required_engine(["titles"]), 0, "no level: an older engine ignores titles, the mod still loads")
+            self.assertTrue(any("Titles need TESL: Everlasting" in w for w in mods.validate(GAME, mid)["warnings"]) if GAME else True)
+            self.assertEqual(titles.check(mid), [])
+            from tesl_suite import packages
+            out = Path(tempfile.mkdtemp(prefix="forge-title-pkg-"))
+            try:
+                pkg = packages.export_mod(mid, str(out / "m.teslmod"))
+                self.assertTrue(Path(pkg["file"]).is_file(), "a mod with titles packages")
+                self.assertIn("titles", pkg["package"].get("features", []))
+                self.assertLess(pkg["package"]["requires_engine"], 58, "titles add no level")
+            finally:
+                shutil.rmtree(out, ignore_errors=True)
+            from tesl_suite import removal
+            self.assertEqual(removal.remove_item(mid, "title", "the Wanderer")["removed"], "the-wanderer")
+            self.assertNotIn("titles", compat.features(mid))
 
 
 class Details(unittest.TestCase):
@@ -301,6 +1175,74 @@ class DeckSpecs(unittest.TestCase):
         self.assertEqual(api._deck_spec(spec), spec)
         self.assertEqual(api._deck_spec("A x2, B"), "A x2, B")
         self.assertEqual(self.names(api._deck_spec(spec)), [("Miraak, Dragonborn", 2)])
+
+
+class RepeatedDeckCards(unittest.TestCase):
+    """The game fails on a deck that lists one card twice (ENG-29): its copies are one entry, and count together for the limit."""
+
+    @needs_game
+    def test_a_card_listed_twice_is_one_entry_and_keeps_its_limit(self):
+        from tesl_suite import edits
+        pool = [c for c in mods._original_cards(GAME).values() if mods.collectible(c) and not c.get("Unique") and int(c.get("MaxCopies") or 3) == 3
+                and [a for a in c.get("Subtypes") or [] if a in mods.ATTRIBUTES] == ["Willpower"]][:17]
+        self.assertEqual(len(pool), 17)
+        ids = [c["ResourceId"]["Id"] for c in pool]
+        rest = [{"id": i, "count": 3} for i in ids[1:]]
+        split = [{"id": ids[0], "count": 1}] + rest + [{"id": ids[0], "count": 2}]      # 51 cards, the first one twice
+        over = [{"id": ids[0], "count": 3}] + rest + [{"id": ids[0], "count": 3}]       # 54 cards, six copies of the first
+        with TempMod(copy=False) as mod_id:
+            made = mods.new_deck(GAME, mod_id, "Twice", split)["deck"]
+            self.assertEqual([e["id"] for e in made["cards"]], ids)
+            self.assertEqual((made["cards"][0]["count"], made["total_cards"]), (3, 51))
+            edited = edits.edit_deck(GAME, mod_id, "Twice", cards_spec=split)["deck"]
+            self.assertEqual([e["id"] for e in edited["cards"]], ids)
+            with self.assertRaisesRegex(ValueError, r"x6 \(limit 3\)"):
+                mods.new_deck(GAME, mod_id, "Over", over)
+            with self.assertRaisesRegex(ValueError, r"x6 \(limit 3\)"):
+                edits.edit_deck(GAME, mod_id, "Twice", cards_spec=over)
+
+    @needs_game
+    def test_older_decks_are_combined_only_when_saved(self):
+        # decks written before Forge combined repeats: reading and validating never changes the file; saving keeps every copy
+        from tesl_suite import edits
+        pool = [c for c in mods._original_cards(GAME).values() if mods.collectible(c) and not c.get("Unique") and int(c.get("MaxCopies") or 3) == 3
+                and [a for a in c.get("Subtypes") or [] if a in mods.ATTRIBUTES] == ["Willpower"]][:17]
+        entry = lambda c, n: {"id": c["ResourceId"]["Id"], "name": c["Name"], "count": n}
+        with TempMod(copy=False) as mod_id:
+            path = None
+            for slug, again in (("Old", 2), ("Over", 5)):
+                mods.new_deck(GAME, mod_id, slug, [{"id": c["ResourceId"]["Id"], "count": 3} for c in pool])
+                path = mods.mod_dir(mod_id) / "decks" / f"{slug.lower()}.json"
+                d = json.loads(path.read_text(encoding="utf-8"))
+                d["cards"] = [entry(pool[0], 1)] + [entry(c, 3) for c in pool[1:]] + [entry(pool[0], again)]
+                path.write_text(json.dumps(d, indent=1), encoding="utf-8")
+            old, over = mods.mod_dir(mod_id) / "decks" / "old.json", path
+            before = old.read_bytes(), over.read_bytes()
+
+            checked = mods.validate(GAME, mod_id)
+            self.assertFalse([e for e in checked["errors"] if "deck old" in e], "51 cards, 3 copies: a legal deck")
+            self.assertTrue(any("deck old" in w and pool[0]["Name"] in w and "more than once" in w for w in checked["warnings"]), checked["warnings"])
+            self.assertTrue(any("deck over" in e and f"{pool[0]['Name']} x6 (limit 3)" in e for e in checked["errors"]), checked["errors"])
+            shown = {k["slug"]: k for k in api.mod_detail(mod_id)["decks"]}
+            self.assertEqual((len(shown["old"]["cards"]), shown["old"]["total"], shown["old"]["repeats"]), (17, 51, True))
+            self.assertEqual((shown["over"]["cards"][0]["count"], shown["over"]["total"]), (6, 54))
+            self.assertEqual((old.read_bytes(), over.read_bytes()), before, "opening and validating must not write")
+
+            with self.assertRaisesRegex(ValueError, r"x6 \(limit 3\)"):
+                edits.edit_deck(GAME, mod_id, "Over", name="Renamed")
+            self.assertEqual(over.read_bytes(), before[1], "a refused save must not write")
+            saved = edits.edit_deck(GAME, mod_id, "Old", name="Renamed")["deck"]
+            stored = json.loads(old.read_text(encoding="utf-8"))
+            self.assertEqual((stored["name"], len(stored["cards"]), saved["total_cards"]), ("Renamed", 17, 51))
+            self.assertEqual(stored["cards"][0], entry(pool[0], 3))
+            # cards can share a name (alternate art): an unchanged save keeps each stored id, never a lookup by name
+            alike = [c for c in pool if sum(1 for x in mods._original_cards(GAME).values() if x.get("Name") == c["Name"] and mods.collectible(x)) > 1]
+            self.assertEqual([e["id"] for e in stored["cards"]], [c["ResourceId"]["Id"] for c in pool])
+            self.assertTrue(alike, "the pool needs a name that two cards share")
+            old.write_bytes(before[0])
+            edits.edit(GAME, mod_id, "deck", "old", {"combine": True})
+            again = json.loads(old.read_text(encoding="utf-8"))
+            self.assertEqual(([e["id"] for e in again["cards"]], sum(e["count"] for e in again["cards"])), ([c["ResourceId"]["Id"] for c in pool], 51))
 
 
 class Settings(unittest.TestCase):

@@ -6,8 +6,11 @@ the AI's difficulty and name, who goes first, turn rules (extra draws, extra mag
 random creature every few turns, lanes that change every few turns), the board, its music ("Mode:<mod>/<mode>" in
 tesl music) and gold for a win.
 
-In the game: F10 > "Practice mode: <name>", then Play > Practice.
-Layout: mods/<id>/modes/modes.json {"format": 1, "modes": [...]}.
+In the game: Play > Solo Play > Game Modes lists every installed mode (engines with the host feature everlasting.ui,
+no mod level: older versions offer modes in F10 > Practice mode), then the game's own deck picker. Each mode is a tile with its name, the first part of its description and
+optional art ("image"). A mode with difficulty "chosen" opens the game's difficulty panel first. Older engines: F10 >
+"Practice mode: <name>", then Play > Practice.
+Layout: mods/<id>/modes/modes.json {"format": 1, "modes": [...]}; tile art in mods/<id>/modes/art/<slug>.png.
 """
 from __future__ import annotations
 from .fsutil import atomic_write, trash
@@ -76,6 +79,29 @@ def decks(game: GameInstall, mod_id: str | None = None) -> list[dict]:
     return out
 
 
+# The game-mode tile is the Solo Play difficulty tile (360x360 in the game, 350x350 art, the bottom fifth under the title
+# bar); art is cropped square, centred, at 512 px.
+TILE_SIZE = (512, 512)
+
+
+def _tile_art(mod_id: str, slug: str, image: str) -> str:
+    """Crop and scale an image to the tile shape; returns the path relative to the mod folder."""
+    from PIL import Image
+    src = Path(image)
+    if not src.is_file():
+        raise ValueError(f"image not found: {image}")
+    dest = mod_dir(mod_id) / "modes" / "art" / f"{slug}.png"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with Image.open(src) as im:
+        im = im.convert("RGBA")
+        tw, th = TILE_SIZE
+        scale = max(tw / im.width, th / im.height)
+        im = im.resize((max(tw, round(im.width * scale)), max(th, round(im.height * scale))), Image.LANCZOS)
+        left, top = (im.width - tw) // 2, (im.height - th) // 2
+        im.crop((left, top, left + tw, top + th)).save(dest)
+    return f"modes/art/{slug}.png"
+
+
 def _path(mod_id: str) -> Path:
     return mod_dir(mod_id) / "modes" / "modes.json"
 
@@ -113,8 +139,10 @@ def _side(s: dict | None) -> dict:
 
 def save_mode(game: GameInstall, mod_id: str, name: str, description: str = "", lanes_: list | None = None, player: dict | None = None,
               opponent: dict | None = None, first: str = "random", difficulty: str = "chosen", opponent_name: str | None = None,
-              rules: dict | None = None, board: str | None = None, reward_gold: int = 0, ai: str | None = None) -> dict:
-    """Create or replace a mode. lanes_: [{"type": "Plunder", "size": 4}, ...] (1 or 2)."""
+              rules: dict | None = None, board: str | None = None, reward_gold: int = 0, ai: str | None = None,
+              image: str | None = None) -> dict:
+    """Create or replace a mode. lanes_: [{"type": "Plunder", "size": 4}, ...] (1 or 2).
+    image: art for the mode's tile in Play > Solo Play > Game Modes (cropped to the tile); "" removes it; None keeps it."""
     read_mod(mod_id)
     slug = slugify(name)
     lanes_ = lanes_ or [{"type": "Default", "size": 4}, {"type": "Stealth", "size": 4}]
@@ -142,9 +170,16 @@ def save_mode(game: GameInstall, mod_id: str, name: str, description: str = "", 
         entry["board"] = board
     if reward_gold:
         entry["reward_gold"] = int(reward_gold)
+    old = next((x for x in _read(mod_id)["modes"] if x["slug"] == slug), None)
+    if image is None and old and old.get("image"):
+        entry["image"] = old["image"]
+    if image and not Path(image).is_file():
+        raise ValueError(f"image not found: {image}")
     errors = check_entry(game, mod_id, entry)
     if errors:
         raise ValueError("; ".join(errors))
+    if image:
+        entry["image"] = _tile_art(mod_id, slug, image)
     data = _read(mod_id)
     data["modes"] = [m for m in data["modes"] if m["slug"] != slug] + [entry]
     _write(mod_id, data)
@@ -159,6 +194,9 @@ def remove_mode(mod_id: str, name: str) -> dict:
         raise ValueError(f"{mod_id} has no mode '{name}'")
     data["modes"] = [m for m in data["modes"] if m not in gone]
     _write(mod_id, data)
+    art = mod_dir(mod_id) / "modes" / "art" / f"{gone[0]['slug']}.png"
+    if art.is_file():
+        trash(art)
     return {"mod": mod_id, "removed": gone[0]["slug"]}
 
 
@@ -199,6 +237,8 @@ def check_entry(game: GameInstall, mod_id: str, m: dict) -> list[str]:
         if s.get("runes") is not None and not 0 <= int(s["runes"]) <= 5:
             errors.append(f"mode {m['slug']}: {side} runes must be 0..5")
     errors += check_ai(m.get("ai"), f"mode {m['slug']}")
+    if m.get("image") and not (mod_dir(mod_id) / m["image"]).is_file():
+        errors.append(f"mode {m['slug']}: tile art {m['image']} not found")
     return errors
 
 

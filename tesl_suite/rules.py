@@ -18,12 +18,23 @@ KEYWORDS = [  # (label, attribute, kind)
     ("Breakthrough", "Breakthrough", "bool"), ("Drain", "Drain", "bool"), ("Regenerate", "Regenerate", "bool"), ("Cover", "Cover", "bool"),
     ("Prophecy", "Prophecy", "bool"), ("Rally", "Rally", "int"), ("Immune to Silence", "ImmuneToSilence", "bool"),
     ("Can't attack", "CannotAttack", "bool"), ("Attacks either lane", "CanAttackOtherLane", "bool"),
+    ("Ignores Guards", "IgnoreTaunt", "bool"),
 ]
+# As the original cards (checked 2026-11-29 over every production creature): the game draws these keywords from the
+# card's attributes, so their texts never name them (0 of 38 Charge creatures, none of 158 Guard creatures as a line);
+# the generated text leaves them out too.
+DRAWN_KEYWORDS = {"Taunt", "Charge", "Deathtouch", "Ward", "Breakthrough", "Drain", "Regenerate", "Prophecy", "Rally", "Cover"}
+# Rule keywords the originals write in their text, in the originals' words (Adoring Fan, Blood Dragon).
+KEYWORD_SENTENCE = {"ImmuneToSilence": "Immune to Silence.", "CannotAttack": "Can't attack.",
+                    "CanAttackOtherLane": "May attack creatures in any lane.", "IgnoreTaunt": "Ignores Guards."}
+BOTH_LANES_AND_GUARDS = "Ignores Guards and may attack creatures in any lane."
 KEYWORD_TEXT = {"Taunt": "Guard", "Deathtouch": "Lethal"}
 ABILITY_FIELDS = {"triggered": "TriggeredEffects", "play": "ActionPlayInformation", "aura": "Auras"}
 TRIGGER_LABEL = {"Summon": "Summon", "LastGasp": "Last Gasp", "Deathrattle": "Last Gasp", "WhenCardPreparesAttack": "When it attacks",
-                 "Slay": "Slay", "Pilfer": "Pilfer", "WhenPlayerTurnStarts": "Start of your turn", "WhenPlayerTurnEnds": "End of your turn"}
-VALUE_LABEL = {"HealthLoss": "Damage", "HealthGain": "Healing", "NumTokens": "How many", "NumCards": "How many cards", "Value": "Amount"}
+                 "Slay": "Slay", "Pilfer": "Pilfer", "WhenCardEntersBoard": "When a creature is summoned", "WhenPlayerTurnStarts": "Start of your turn", "WhenPlayerTurnEnds": "End of your turn"}
+VALUE_LABEL = {"HealthLoss": "Damage", "HealthGain": "Healing", "NumTokens": "How many", "NumCards": "How many cards", "Value": "Amount",
+               "StackCount": "Times applied"}
+STAT_LABEL = {"Attack": "Power change", "MaxHealth": "Health change", "ManaCost": "Cost change", "Health": "Health change"}
 
 
 def _walk(o, path, out, attr_name=None):
@@ -36,7 +47,7 @@ def _walk(o, path, out, attr_name=None):
             for i, m in enumerate(o["AttributeModifications"]):
                 if isinstance(m, dict) and isinstance(m.get("Value"), (int, float)) and not isinstance(m.get("Value"), bool):
                     out.append({"path": path + ["AttributeModifications", i, "Value"], "value": m["Value"],
-                                "label": {"Attack": "Power change", "MaxHealth": "Health change"}.get(m.get("Attribute"), str(m.get("Attribute") or "Change")),
+                                "label": STAT_LABEL.get(m.get("AttributeName") or m.get("Attribute"), str(m.get("AttributeName") or m.get("Attribute") or "Change") + " change"),
                                 "type": "number"})
         if isinstance(o.get("CardIdReference"), int) and o["CardIdReference"] not in (0, -1):
             out.append({"path": path + ["CardIdReference"], "value": o["CardIdReference"], "label": "Card", "type": "card"})
@@ -95,6 +106,27 @@ def _ability(donor: dict, ability_id: str) -> tuple[str, object]:
     raise ValueError(f"Unknown ability kind '{kind}' (triggered, play, aura, activated)")
 
 
+def play_as_summon(play: dict) -> dict:
+    """An action's play ability (ActionPlayInformation) as a creature's or item's Summon trigger: the same effects and
+    targets; a required target becomes optional, as on the original Summon creatures (it can be played with none)."""
+    targeting = play.get("PlayTargetingType") or "NoTarget"
+    empty_key = {"RawKey": None}
+    return {
+        "EffectGroup": copy.deepcopy(play.get("EffectGroup") or {"Effects": []}), "TriggerType": "Summon", "SortOrder": "EndOfActiveQueue",
+        "AfterRuneBreaks": False, "AreaEffect": False, "AllowReentrancy": False, "IgnoredByClientLog": False, "UseGenericIcon": False,
+        "CanMergeEffectsWithSelf": False, "ComplexMergeEffectsWithSelf": False, "SanitizeRule": "Default",
+        "ClientTargetingType": "OptionalTarget" if targeting == "RequiredTarget" else targeting,
+        "TargetSelectors": copy.deepcopy(play.get("TargetSelectors") or []), "OpponentChooses": False, "SecretTarget": False,
+        "ItemUsesWielderAsEffectSource": False, "AiTargetRules": copy.deepcopy(play.get("AiTargetRules") or {}),
+        "EffectTargetWeight": copy.deepcopy(play.get("ActionTargetWeight") or {}), "TargetingPrompt": dict(empty_key),
+        "CustomUiType": play.get("CustomUiType") or "None", "OptionalCustomUiType": bool(play.get("OptionalCustomUiType")),
+        "CustomUiPrompt": dict(empty_key), "CustomUiEffectGroups": copy.deepcopy(play.get("CustomUiEffectGroups") or []),
+        "PostCustomUiEffectGroup": copy.deepcopy(play.get("PostCustomUiEffectGroup") or {"Effects": []}),
+        "TriggerValueRequirements": [], "TriggerCardRequirements": [], "TriggerPlayerRequirements": [],
+        "BeforeTargetingCardRequirements": [], "BeforeTargetingPlayerRequirements": [],
+    }
+
+
 def _set_attr(card: dict, name: str, value) -> None:
     for a in card.setdefault("EntityAttributes", []):
         if a.get("Name") == name:
@@ -103,12 +135,26 @@ def _set_attr(card: dict, name: str, value) -> None:
     card["EntityAttributes"].append({"Value": value, "Name": name, "$type": "SPTESL.BoolAttribute" if isinstance(value, bool) else "SPTESL.IntAttribute"})
 
 
+STAT_PAIR = re.compile(r"([+-])(\d+)/([+-])(\d+)")
+
+
+def _signed(v: int) -> str:
+    return ("-" if v < 0 else "+") + str(abs(v))
+
+
 def _retext(text: str, changes: list[tuple], notes: list, label: str) -> str:
-    """Rewrite a changed number in the text only when it appears there exactly once; otherwise leave the text and say so."""
+    """Rewrite a changed number in the text only when it appears there exactly once; otherwise leave the text and say so.
+    A power or health change rewrites its side of the one "+P/+H" in the text, sign included."""
     for old, new, what in changes:
         if old == new:
             continue
-        pat = re.compile(r"(?<![\d\w/])" + re.escape(str(abs(old))) + r"(?![\d\w/])")
+        if what in ("Power change", "Health change"):
+            pairs = STAT_PAIR.findall(text)
+            if len(pairs) == 1:
+                side = 0 if what == "Power change" else 1
+                text = STAT_PAIR.sub(lambda m: (_signed(new) + "/" + m.group(3) + m.group(4)) if side == 0 else (m.group(1) + m.group(2) + "/" + _signed(new)), text)
+                continue
+        pat = re.compile(r"(?<![\d\w/])(?<!/[+-])" + re.escape(str(abs(old))) + r"(?![\d\w/])")   # never a side of "+P/+H"
         if len(pat.findall(text)) == 1:
             text = pat.sub(str(abs(new)), text)
         else:
@@ -116,22 +162,48 @@ def _retext(text: str, changes: list[tuple], notes: list, label: str) -> str:
     return text
 
 
+def _keyword_sentences(on: set) -> list[str]:
+    both = {"IgnoreTaunt", "CanAttackOtherLane"}
+    first = [BOTH_LANES_AND_GUARDS] if both <= on else []      # Blood Dragon's own sentence
+    return first + [KEYWORD_SENTENCE[a] for a in KEYWORD_SENTENCE if a in on and not (first and a in both)]
+
+
+def _keyword_text(text: str, before: list[str], after: list[str], notes: list[str]) -> str:
+    """The card's own text with only the changed keyword sentences added or removed (each is a whole line)."""
+    parts = re.split(r"(<br\s*/?>|\n)", text) if text else []      # line, separator, line, ...
+    plain = lambda line: re.sub(r"<[^>]+>", "", line).replace("\u00a0", " ").strip()
+    for sentence in (s for s in before if s not in after):
+        i = next((i for i in range(0, len(parts), 2) if plain(parts[i]) == sentence), None)
+        if i is None:
+            notes.append(f"'{sentence}' is off, but the text has no such line; check the card text")
+        else:
+            del parts[i:i + 2]
+            if i and i == len(parts):
+                parts.pop()                                        # it was the last line: its separator goes too
+    said = {plain(line) for line in parts[::2]}
+    new = [s for s in after if s not in before and s not in said]
+    return "<br>".join(new + (["".join(parts)] if parts else []))
+
+
 def compose(card: dict, abilities: list[dict], keywords: dict | None, find) -> dict:
     """Give `card` exactly the listed abilities (copied from donors, parameters changed) and keyword values.
     abilities: [{"card": donor ref, "ability": "triggered:0", "params": {"<path joined by .>": value}}]; find(ref) -> card dict.
-    Returns {"text": suggested card text, "notes": [...]}."""
+    abilities None: the card keeps its rules and its own text; only changed keyword sentences are added or removed.
+    Returns {"text": suggested card text (None: unchanged), "notes": [...]}."""
     notes, texts = [], []
+    attrs = {a.get("Name"): a.get("Value") for a in card.get("EntityAttributes") or []}
+    before = {a for a in KEYWORD_SENTENCE if attrs.get(a)}
     if abilities is not None:
         for field in ABILITY_FIELDS.values():
             card[field] = []
         card["ActivatedAbility"] = {"TargetingType": "NoTarget", "TargetSelectors": [], "AbilityGroups": []}
-        fx, refs, first_act, first_play, mech = [], [], None, None, []
+        fx, refs, first_act, first_play, mech, summons = [], [], None, None, [], 0
         for spec in abilities:
             donor = find(str(spec["card"]))
             kind, item = _ability(donor, spec["ability"])
             params = {".".join(map(str, p["path"])): p for p in abilities_of({ABILITY_FIELDS.get(kind, "x"): [item]} if kind != "activated"
                                                                                else {"ActivatedAbility": {"AbilityGroups": [item]}})[0]["params"]}
-            changes = []
+            changes, renames = [], []
             for key, value in (spec.get("params") or {}).items():
                 if key not in params:
                     raise ValueError(f"{donor.get('Name')} {spec['ability']}: no parameter {key}")
@@ -140,12 +212,17 @@ def compose(card: dict, abilities: list[dict], keywords: dict | None, find) -> d
                 _set(item, p["path"], new)
                 if p["type"] == "number":
                     changes.append((p["value"], new, p["label"]))
+                elif p["type"] == "card" and new != p["value"]:
+                    renames.append((p["value"], new))
             if kind == "activated":
                 if first_act is None:
                     first_act = donor.get("ActivatedAbility") or {}
                     card["ActivatedAbility"]["TargetingType"] = first_act.get("TargetingType", "NoTarget")
                     card["ActivatedAbility"]["TargetSelectors"] = copy.deepcopy(first_act.get("TargetSelectors") or [])
                 card["ActivatedAbility"]["AbilityGroups"].append(item)
+            elif kind == "play" and card.get("Definition") not in (None, "Action"):
+                card["TriggeredEffects"].append(play_as_summon(item))
+                summons += 1
             else:
                 card[ABILITY_FIELDS[kind]].append(item)
                 if kind == "play" and first_play is None:
@@ -157,8 +234,22 @@ def compose(card: dict, abilities: list[dict], keywords: dict | None, find) -> d
             if donor.get("Name") and card.get("Name"):
                 t = t.replace(donor["Name"], card["Name"])      # "When Fiery Imp attacks" -> the new card's name
             t = _retext(t, changes, notes, donor.get("Name") or "ability")
+            for old_id, new_id in renames:   # the named card follows a changed card reference (an original or a mod card)
+                try:
+                    old_name, new_c = find(str(old_id)).get("Name"), find(str(new_id))
+                except (KeyError, ValueError):
+                    old_name, new_c = None, None
+                if old_name and new_c and t.count(old_name) == 1:
+                    t = t.replace(old_name, new_c.get("Name") or old_name)
+                    notes.append(f"{donor.get('Name') or 'ability'}: now names {new_c.get('Name')}; check the text's numbers for that card")
+                elif new_c:
+                    notes.append(f"{donor.get('Name') or 'ability'}: card changed to {new_c.get('Name')}; update the card text to match")
+            if kind == "play" and card.get("Definition") not in (None, "Action") and t and not t.startswith("<b>"):
+                t = "<b><color=E9E0CD>Summon:</color></b> " + t
             if t and t not in texts:
                 texts.append(t)
+        if summons:
+            notes.append(f"{summons} 'When played' abilit{'y' if summons == 1 else 'ies'} of an action now trigger{'s' if summons == 1 else ''} as Summon on this {card.get('Definition', 'card').lower()}")
         card["CardFxRelations"] = fx
         card["MechanicsEntries"] = copy.deepcopy(mech)     # tooltips of the abilities the card now has
         if refs:
@@ -167,15 +258,20 @@ def compose(card: dict, abilities: list[dict], keywords: dict | None, find) -> d
             card["PlayRequirements"] = copy.deepcopy(first_play["PlayRequirements"])
         if len(texts) > 1:
             notes.append("text combines the donor cards' texts; check it reads as one card")
-    shown = []
+    on, after = set(), set(before)
     for label, attr, kind in KEYWORDS:
         if not keywords or label not in keywords:
             continue
         v = keywords[label]
         value = int(v or 0) if kind == "int" else bool(v)
         _set_attr(card, attr, value)
-        if value:
-            shown.append(f"{label} {value}" if kind == "int" else label)
-    kw = ", ".join(f"<b><color=E9E0CD>{k}</color></b>" for k in shown)
-    body = "<br>".join(texts)
-    return {"text": (kw + ("<br>" if kw and body else "") + body) if (kw or body) else None, "notes": notes}
+        if attr in KEYWORD_SENTENCE:
+            (after.add if value else after.discard)(attr)
+            if value:
+                on.add(attr)
+    if abilities is None:
+        if after == before:
+            return {"text": None, "notes": notes}
+        text = _keyword_text(card.get("Description") or "", _keyword_sentences(before), _keyword_sentences(after), notes)
+        return {"text": text, "notes": notes}
+    return {"text": "<br>".join(_keyword_sentences(on) + texts), "notes": notes}

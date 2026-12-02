@@ -12,6 +12,8 @@ POST /api/mods/install                          {"source": uploaded path | folde
 POST /api/mods/<id>/export                      a shareable .zip (returns its path; GET /api/mods/<id>/export.zip downloads it)
 POST /api/mods/<id>/uninstall                   moved to workspace/trash (enabled mods are disabled first)
 GET  /api/uninstalled, POST /api/uninstalled/<folder>/restore   uninstalled mods; bring one back
+POST /api/uninstalled/<folder>/delete, POST /api/mods/<id>/delete   delete a mod permanently (not an enabled one)
+GET/POST /api/pick-folder           the app window's folder picker (Settings > Browse)
 POST /api/compat/order                          {"order": [ids]} or {"auto": true}
 POST /api/mods/<id>/cards                       {name, template, cost?, attack?, health?, text?, rarity?, art?, rules_from?, no_rules?, unique?}
 POST /api/mods/<id>/changes                     {card} change an original card in place (copies it into the mod; edit it like a card)
@@ -65,6 +67,15 @@ def _game():
     return _state["game"]
 
 
+def save_settings(changes: dict) -> dict:
+    """Saves Settings; the game folder and its card data are found again on the next request (no restart needed)."""
+    from . import settings
+    saved = settings.save(changes)
+    for key in ("game", "catalog", "index"):
+        _state.pop(key, None)
+    return saved
+
+
 def _catalog() -> list[dict]:
     if "catalog" not in _state:
         _state["catalog"] = cards.catalog(_game())
@@ -85,7 +96,8 @@ def _cache(kind: str) -> Path:
 
 def info() -> dict:
     game = _game()
-    return {"version": __version__, "game": game.root, "workspace": str(workspace()), "mods_dir": str(mods.MODS)}
+    from .compat import NATIVE_UI_ENGINE
+    return {"version": __version__, "game": game.root, "workspace": str(workspace()), "mods_dir": str(mods.MODS), "native_ui_engine": NATIVE_UI_ENGINE}
 
 
 # ---- helpers used by the routes ------------------------------------------------------------------------------------------
@@ -100,6 +112,9 @@ def mod_detail(mod_id: str) -> dict:
         slug = c.get("ResourceId", {}).get("UniqueName", "")
         s["slug"] = slug
         s["arena"] = not c.get("InvalidArenaPick")
+        s["unique"] = bool(c.get("Unique"))
+        b = c.get("_mod") or {}   # how Forge built it: Edit reopens the card builder with these (FRG-13)
+        s["build"] = {k: b.get(k) for k in ("template", "rules_template", "template_name", "rules_from", "abilities", "keywords")}
         s["art"] = f"/mod-file/{mod_id}/art/{slug}.png" if (root / "art" / f"{slug}.png").is_file() else None
         pv = previews_dir / f"{slug}.png"
         s["preview"] = f"/api/mods/{mod_id}/previews/{slug}.png?t={int(pv.stat().st_mtime)}" if pv.is_file() else None
@@ -109,7 +124,8 @@ def mod_detail(mod_id: str) -> dict:
     for p in sorted((root / "decks").glob("*.json")):
         d = json.loads(p.read_text(encoding="utf-8"))
         art = (d.get("deck_art") or {}).get("tile")
-        decks.append({"slug": p.stem, "name": d.get("name"), "cards": d.get("cards", []),
+        shown = mods.merged_deck_cards(d.get("cards", []))   # shown only: the file changes when the author saves
+        decks.append({"slug": p.stem, "name": d.get("name"), "cards": shown, "repeats": len(shown) < len(d.get("cards", [])),
                       "total": sum(e.get("count", 0) for e in d.get("cards", [])),
                       "banner": f"/mod-file/{mod_id}/art/{art}" if art else (f"/api/cards/{d['art_card']}/art?size=thumb" if d.get("art_card") else None),
                       "preview": _previews.preview_url(mod_id, "decks", p.stem)})
@@ -173,8 +189,29 @@ def card_abilities(ref: str) -> dict:
             "abilities": rules.abilities_of(card), "keywords": rules.keywords_of(card)}
 
 
+def _mod_card_rows() -> list[dict]:
+    """Every installed mod's new cards in the catalog's row shape (FRG-15: abilities that copy, summon or shuffle a card can
+    name a mod card; the engine finds it by id when that mod is on)."""
+    rows = []
+    for mod_id in mods.all_mod_ids():
+        root = mods.mod_dir(mod_id)
+        for c in mods.mod_cards(mod_id):
+            try:
+                s = cards.summarize(c, "Mod_" + mod_id)
+            except Exception:  # noqa: BLE001 - a broken card file is reported by the mod's check, not here
+                continue
+            slug = c.get("ResourceId", {}).get("UniqueName", "")
+            s.update({"mod": mod_id, "collectible": True, "alternate_of": None,
+                      "art": f"/mod-file/{mod_id}/art/{slug}.png" if (root / "art" / f"{slug}.png").is_file() else None})
+            s.setdefault("image", s.get("art"))
+            rows.append(s)
+    return rows
+
+
 def card_query(q: dict) -> dict:
     rows = _catalog()
+    if q.get("mods") in ("1", "true"):
+        rows = rows + _mod_card_rows()
     text = (q.get("q") or "").strip().lower()
     if text:
         rows = [c for c in rows if text in (c["name"] or "").lower() or text in (c["text"] or "").lower() or text == str(c["id"])]
@@ -362,7 +399,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._static(parts)
             if parts[0] == "mod-file":
                 return self._mod_file(parts[1:])
-            if method == "GET":
+            if method == "GET" or parts[1:] == ["pick-folder"]:   # the folder picker changes nothing (and waits for the user)
                 return self._api(method, parts[1:], q)
             from . import fsutil
             with LOCK, fsutil.operation(_label(method, parts[1:])):   # every change runs alone and is one undo step
@@ -404,10 +441,15 @@ class Handler(BaseHTTPRequestHandler):
         g = _game
         if method == "GET" and p == ["info"]:
             return self._json(info())
+        if p == ["pick-folder"]:
+            from . import window as _window
+            if method == "GET":
+                return self._json({"available": _window.can_pick_folder()})
+            return self._json({"folder": _window.pick_folder((self._payload() or {}).get("start"))})
         if p == ["settings"]:
             from . import settings as _settings
             if method == "POST":
-                return self._json(_settings.save(self._payload()))
+                return self._json(save_settings(self._payload()))
             return self._json({**_settings.load(), "blender_found": _settings.find_blender(), "ffmpeg_found": _settings.find_tool("ffmpeg"),
                                "file": str(_settings.path())})
         if p and p[0] == "mods":
@@ -489,7 +531,8 @@ class Handler(BaseHTTPRequestHandler):
                     b = self._payload()
                     return self._json(_modes.save_mode(g(), mod_id, b["name"], b.get("description") or "", b.get("lanes"), b.get("player"), b.get("opponent"),
                                                        b.get("first") or "random", b.get("difficulty") or "chosen", b.get("opponent_name") or None, b.get("rules"),
-                                                       b.get("board") or None, int(b.get("reward_gold") or 0), b.get("ai") or None))
+                                                       b.get("board") or None, int(b.get("reward_gold") or 0), b.get("ai") or None,
+                                                       b.get("image")))
                 if what == "opponents" and method == "POST":
                     from . import opponents as _opp
                     b = self._payload()
@@ -510,6 +553,52 @@ class Handler(BaseHTTPRequestHandler):
                 if what == "opponent-options" and method == "GET":
                     from . import opponents as _opp
                     return self._json(_opp.options(g(), mod_id))
+                if what == "menus":
+                    from . import menus as _menus
+                    if method == "GET":
+                        return self._json(_menus.list_menus(mod_id))
+                    if method == "POST":
+                        b = self._payload()
+                        kind = b.get("kind")
+                        if kind == "entry":
+                            return self._json(_menus.save_entry(mod_id, b["title"], b.get("place") or "play.solo", b.get("subtitle") or "", b.get("screen") or None,
+                                                                b.get("action") or None, b.get("image"), int(b.get("order") or 100), b.get("id")))
+                        if kind == "screen":
+                            return self._json(_menus.save_screen(mod_id, b["title"], b.get("id")))
+                        if kind == "tile":
+                            return self._json(_menus.save_tile(mod_id, b["screen"], b["title"], b.get("action") or None, b.get("subtitle") or "", b.get("image"),
+                                                               b.get("locked") or None, b.get("id"), b.get("to_screen") or None))
+                        if kind == "move":
+                            return self._json(_menus.move_tile(mod_id, b["screen"], b["tile"], int(b["to"])))
+                        raise ValueError("kind must be entry, screen, tile or move")
+                    if method == "DELETE" and len(p) == 5:
+                        if p[3] == "entry":
+                            return self._json(_menus.remove_entry(mod_id, p[4]))
+                        if p[3] == "screen":
+                            return self._json(_menus.remove_screen(mod_id, p[4]))
+                        if p[3] == "tile":
+                            return self._json(_menus.remove_tile(mod_id, q.get("screen", ""), p[4]))
+                if what == "titles":
+                    from . import titles as _titles
+                    if method == "GET":
+                        return self._json(_titles.list_titles(mod_id))
+                    if method == "POST":
+                        b = self._payload()
+                        return self._json(_titles.save_title(mod_id, b["name"], b.get("description") or "", b.get("rarity") or "Common",
+                                                             bool(b.get("hidden")), bool(b.get("starting")), b.get("id")))
+                    if method == "DELETE" and len(p) == 4:
+                        return self._json(_titles.remove_title(mod_id, p[3]))
+                if what == "set-icon":
+                    from . import set_icons as _si
+                    if method == "GET":
+                        return self._json(_si.set_icon_info(mod_id))
+                    if method == "POST":
+                        b = self._payload()
+                        if b.get("image"):
+                            return self._json(_si.save_set_icon(mod_id, b["image"]))
+                        return self._json(_si.default_set_icon(mod_id, b.get("text")))
+                    if method == "DELETE":
+                        return self._json(_si.remove_set_icon(mod_id))
                 if what == "modes" and len(p) == 4 and method == "DELETE":
                     from . import modes as _modes
                     return self._json(_modes.remove_mode(mod_id, p[3]))
@@ -552,7 +641,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(sounds.remove_replacement(mod_id, q["sound"]))
                 if what == "card-voice" and method == "POST":
                     b = self._payload()
-                    return self._json(sounds.card_voice(mod_id, b["card"], b["line"], b["file"]))
+                    return self._json(sounds.card_voice(mod_id, b["card"], b["line"], b["file"], float(b.get("volume_db") or 0.0), b.get("level", True) is not False))
+                if what == "card-voice-level" and method == "POST":
+                    b = self._payload()
+                    return self._json(sounds.level_card_voices(mod_id, float(b.get("volume_db") or 0.0), b.get("card"), b.get("line")))
                 if what == "card-voice" and method == "DELETE":
                     return self._json(sounds.remove_card_voice(mod_id, q["card"], q["line"]))
                 if what == "music" and method == "POST":
@@ -671,6 +763,12 @@ class Handler(BaseHTTPRequestHandler):
         if p == ["uninstalled"] and method == "GET":
             from . import removal
             return self._json(removal.uninstalled())
+        if len(p) == 3 and p[0] == "uninstalled" and p[2] == "delete" and method == "POST":
+            from . import removal
+            return self._json(removal.delete_uninstalled(p[1]))
+        if len(p) == 3 and p[0] == "mods" and p[2] == "delete" and method == "POST":
+            from . import removal
+            return self._json(removal.delete_mod(p[1]))
         if len(p) == 3 and p[0] == "uninstalled" and p[2] == "restore" and method == "POST":
             from . import removal
             return self._json(removal.restore_mod(p[1]))

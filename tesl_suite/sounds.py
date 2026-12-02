@@ -274,9 +274,47 @@ def _slot(name: str) -> str:
     return slot
 
 
-def card_voice(mod_id: str, card: str, line: str, file: str) -> dict:
+# FRG-14: the game plays a mod card's line at the same volume as the original line it stands in for, so a quiet file
+# sounds quiet. Measured 2026-11-29 (ffmpeg EBU R128 over 21 of the game's English card voice lines): median -16 LUFS,
+# range -24 to -13. New lines are levelled to that, then the creator's adjustment (dB) applies; peaks stay under -1 dBFS.
+GAME_LOUDNESS_LUFS = -16.0
+MAX_ADJUST_DB = 12.0
+
+
+def loudness(file) -> float | None:
+    """Integrated loudness (LUFS) of an audio file, or None without ffmpeg or for silence."""
+    from .music import _tool
+    import subprocess
+    ffmpeg = _tool("ffmpeg")
+    if not ffmpeg:
+        return None
+    r = subprocess.run([ffmpeg, "-hide_banner", "-nostats", "-i", str(file), "-af", "ebur128", "-f", "null", "-"],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    found = re.findall(r"I:\s+(-?[\d.]+) LUFS", r.stderr)
+    value = float(found[-1]) if found else None
+    return value if value is not None and value > -69.0 else None
+
+
+def _level(path: Path, volume_db: float = 0.0) -> dict:
+    """Level a stored OGG to the game's card-voice loudness plus volume_db (clamped to +-12 dB), in place."""
+    from .music import _tool
+    import subprocess
+    volume_db = max(-MAX_ADJUST_DB, min(MAX_ADJUST_DB, float(volume_db or 0.0)))
+    before = loudness(path)
+    ffmpeg = _tool("ffmpeg")
+    if before is None or not ffmpeg:
+        return {"levelled": False, "why": "ffmpeg not found" if not ffmpeg else "silent or unreadable", "lufs": before}
+    gain = GAME_LOUDNESS_LUFS - before + volume_db
+    tmp = path.with_name(path.stem + ".levelling.ogg")
+    subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-i", str(path), "-af", f"volume={gain:.2f}dB,alimiter=limit=0.891:level=false",
+                    "-c:a", "libvorbis", "-q:a", "6", str(tmp)], check=True)
+    tmp.replace(path)
+    return {"levelled": True, "lufs_before": round(before, 1), "lufs": round(loudness(path) or 0.0, 1), "target": GAME_LOUDNESS_LUFS + volume_db}
+
+
+def card_voice(mod_id: str, card: str, line: str, file: str, volume_db: float = 0.0, level: bool = True) -> dict:
     """The mod card's own line (Play, Attack, Death, Hit, Success or Failure), or a shout card's clip for a shout
-    level (Shout1, Shout2, Shout3)."""
+    level (Shout1, Shout2, Shout3). level: match the game's card-voice loudness, then volume_db (louder +, quieter -)."""
     read_mod(mod_id)
     f = _card_file(mod_id, card)
     slot = _slot(line)
@@ -286,11 +324,36 @@ def card_voice(mod_id: str, card: str, line: str, file: str) -> dict:
     if not src.is_file():
         raise ValueError(f"Audio not found: {file}")
     secs, dest = _to_ogg(src, mod_dir(mod_id) / "audio" / "cards" / f"{slug}-{slot.lower()}.ogg")
+    lv = _level(dest, volume_db) if level and dest.suffix == ".ogg" else {"levelled": False, "why": "kept as it is"}
     c.setdefault("audio", {})[slot] = f"audio/cards/{dest.name}"
     if slot in SLOTS and not c.get(f"{slot}CardVO"):
         c[f"{slot}CardVO"] = f"mod_{slug}_{slot.lower()}"          # the template has no such line: an event of its own
     atomic_write(f, json.dumps(c, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
-    return {"mod": mod_id, "card": c.get("Name"), "line": slot, "file": c["audio"][slot], "seconds": round(secs, 1)}
+    return {"mod": mod_id, "card": c.get("Name"), "line": slot, "file": c["audio"][slot], "seconds": round(secs, 1), "level": lv}
+
+
+def level_card_voices(mod_id: str, volume_db: float = 0.0, card: str | None = None, line: str | None = None) -> dict:
+    """Re-level a mod's card lines already attached (all, one card's, or one line) to the game's loudness plus volume_db.
+    The previous files go to the suite's trash first (undoable)."""
+    import shutil
+    read_mod(mod_id)
+    root = mod_dir(mod_id)
+    done = []
+    for f in sorted((root / "cards").glob("*.json")):
+        c = json.loads(f.read_text(encoding="utf-8"))
+        if card and card not in (c.get("Name"), c["ResourceId"]["UniqueName"]):
+            continue
+        for slot, rel in (c.get("audio") or {}).items():
+            if line and _slot(line) != slot:
+                continue
+            p = root / rel
+            if not p.is_file() or p.suffix.lower() != ".ogg":
+                continue
+            keep = p.with_name(p.stem + ".before-levelling.ogg")
+            shutil.copyfile(p, keep)
+            trash(keep, mod_id)
+            done.append({"card": c.get("Name"), "line": slot, **_level(p, volume_db)})
+    return {"mod": mod_id, "lines": done, "target_lufs": GAME_LOUDNESS_LUFS + max(-MAX_ADJUST_DB, min(MAX_ADJUST_DB, float(volume_db or 0.0)))}
 
 
 def is_shout(card: dict) -> bool:

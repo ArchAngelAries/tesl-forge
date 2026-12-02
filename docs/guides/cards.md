@@ -28,6 +28,13 @@ tesl card abilities "Fiery Imp"
 tesl card new --mod my-mod --name "Imp Swarm" --template "Fiery Imp" --keywords "Charge" --abilities '[{"card": "Fiery Imp", "ability": "triggered:0", "params": {"<path>": 3}}]'
 ```
 
+## Set icon
+A mod's new cards form their own set in the game's collection. Its emblem shows in Collection > set filter, beside the
+original sets' icons. On the mod's page, under **Set icon**, choose an image (it is cropped square and scaled to 128 × 128;
+flat light emblems on a transparent background match the originals) or press **Initials badge** for a ring with the mod's
+initials. Without one, the game shows TESL: Everlasting's default mod-set badge. Command line:
+`tesl set-icon save --mod <mod> --image icon.png` or `tesl set-icon default --mod <mod>`.
+
 ## Tips
 - Pick a template whose ability is close to what you want, then adjust numbers.
 - A mechanic that no original card has can't be built yet; it needs engine work.

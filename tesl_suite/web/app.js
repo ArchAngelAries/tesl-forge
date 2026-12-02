@@ -34,6 +34,14 @@ const Drafts = {
   get(k) { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch (e) { return null; } },
   put(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
   drop(k) { try { localStorage.removeItem(k); } catch (e) {} },
+  label(el) { const l = el.labels && el.labels[0] ? el.labels[0].textContent : ""; return (l || el.getAttribute("aria-label") || el.placeholder || "a field").trim(); },
+  // the fields a draft would change on this page; null when it no longer fits the page
+  changed(d, els) { return d && d.values && els.length === d.count ? els.filter((el, i) => (d.values[i] ?? "") !== el.value).map(el => this.label(el)) : null; },
+  pageName() { const a = document.querySelector(`#sidebar nav a[data-view="${state.view}"]`); const page = state.view ? (a ? a.textContent : state.view) : "Start page";
+    const mod = state.mod && ((state.mods || []).find(m => m.id === state.mod) || {}).name; return mod ? `${mod} > ${page}` : page; },
+  // drafts of a mod or page that no longer exists are dropped quietly (at start)
+  prune(modIds, views, keys) { try { for (const k of keys || Object.keys(localStorage)) { const m = /^forge\.draft\.([^.]+)\.(.+)$/.exec(k); if (!m) continue;
+    const gone = (m[1] !== "_" && !modIds.includes(m[1])) || (!m[2].startsWith("story.") && m[2] !== "_" && !views.includes(m[2])); if (gone) localStorage.removeItem(k); } } catch (e) {} },
   fields(main) { return [...main.querySelectorAll("input:not([type=file]):not([type=checkbox]):not([type=range]), textarea, select")]
     .filter(el => !el.closest("#modal") && !el.closest(".prefs")); },
   // form pages: remember every field (by its place on the page) as it is typed
@@ -46,9 +54,14 @@ const Drafts = {
     }, 600); });
     const d = this.get(k);
     if (!d || !d.values || !d.values.some(v => v)) return;
+    const changed = this.changed(d, this.fields(main));
+    if (!changed || !changed.length) { this.drop(k); return; }   // no longer fits the page, or nothing would change
     const bar = h("div", { class: "msg warn", style: "display:flex;gap:10px;align-items:center" },
-      h("span", { style: "flex:1" }, `Unsaved changes from ${d.time} on this page.`),
-      h("button", { onclick: () => { const els = this.fields(main); if (els.length === d.count) els.forEach((el, i) => { el.value = d.values[i]; el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); });
+      h("span", { style: "flex:1" }, `Unsaved changes from ${d.time}. ${this.pageName()}: ${changed.join(", ")}.`),
+      h("button", { title: "Put the unsaved values back into these fields", onclick: () => { const els = this.fields(main);
+        if (els.length === d.count) { const first = els.find((el, i) => (d.values[i] ?? "") !== el.value);
+          els.forEach((el, i) => { el.value = d.values[i]; el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); });
+          if (first) { first.scrollIntoView({ block: "center" }); first.focus(); } }
         else toast("The page changed since; the draft could not be placed.", true); bar.remove(); } }, "Restore"),
       h("button", { onclick: () => { this.drop(k); bar.remove(); } }, "Discard"));
     main.prepend(bar);
@@ -106,6 +119,7 @@ async function boot() {
   document.querySelectorAll("#sidebar nav a").forEach(a => a.onclick = () => go(a.dataset.global ? null : state.mod, a.dataset.view));
   window.onhashchange = route;
   await loadMods();
+  Drafts.prune(state.mods.map(m => m.id), Object.keys(VIEWS));
   route();
 }
 async function loadMods() {
@@ -182,7 +196,7 @@ function closeModal() { $("#modal").classList.add("hidden"); if (modalReturn && 
 
 // Edit an existing item in place (its id and slug stay). fields: [key, label, type, value, options]
 // types: text, textarea, number, select, checkbox, file (image/audio upload), contexts (music moments)
-function editDialog(kind, item, title, fields) {
+function editDialog(kind, item, title, fields, always = {}) {   // always: sent with every save, even when nothing was typed
   const inputs = {};
   const rows = fields.map(([key, label, type, value, options]) => {
     let el;
@@ -207,7 +221,7 @@ function editDialog(kind, item, title, fields) {
     ...rows,
     h("div", { class: "toolbar" }, h("span", { class: "grow" }), h("button", { onclick: closeModal }, "Cancel"),
       h("button", { class: "primary", onclick: async () => {
-        const body = {};
+        const body = { ...always };
         for (const [key, { el, type, value }] of Object.entries(inputs)) {
           const v = el._get ? el._get() : type === "checkbox" ? el.checked : type === "number" ? (el.value === "" ? null : +el.value) : el.value;
           if (v === null || v === undefined || (type === "file" && !v)) continue;
@@ -283,13 +297,13 @@ function cardPicker(onPick, opts = {}) {
     const fits = c => (!want || (want === "Neutral" ? !attrsOf(c).length : attrsOf(c).includes(want)))
       && (wantCost === "" || (+wantCost === 7 ? (c.cost || 0) >= 7 : (c.cost || 0) === +wantCost));
     const local = extra().filter(c => (!text || (c.name || "").toLowerCase().includes(text.toLowerCase())) && fits(c));
-    const res = await api(`/api/cards?collectible=${opts.all ? 0 : 1}&art=1&limit=60&q=${encodeURIComponent(text)}&attribute=${want === "Neutral" ? "" : want}&cost=${wantCost}`);
+    const res = await api(`/api/cards?collectible=${opts.all ? 0 : 1}&art=1&limit=60&q=${encodeURIComponent(text)}&attribute=${want === "Neutral" ? "" : want}&cost=${wantCost}${opts.mods ? "&mods=1" : ""}`);
     if (want === "Neutral") res.cards = res.cards.filter(fits);
     list.innerHTML = "";
     for (const c of [...local, ...res.cards])
       list.append(h("div", { class: "pick", onclick: () => { list.querySelectorAll(".pick").forEach(x => x.classList.remove("selected")); list.lastChild; onPick(c); } },
         h("img", { src: artUrl(c), loading: "lazy" }),
-        h("div", { class: "meta" }, h("b", {}, c.name, c.mod ? " (mod)" : ""), h("small", {}, dots(c), ` ${c.type || ""} · ${c.set || ""} · ${c.text ? c.text.replace(/<[^>]+>/g, "") : "no text"}`)),
+        h("div", { class: "meta" }, h("b", {}, c.name, c.mod ? ` (mod${typeof c.mod === "string" ? ": " + c.mod : ""})` : ""), h("small", {}, dots(c), ` ${c.type || ""} · ${c.set || ""} · ${c.text ? c.text.replace(/<[^>]+>/g, "") : "no text"}`)),
         h("span", { class: "num" }, c.cost ?? "")));
   };
   q.oninput = () => { clearTimeout(timer); timer = setTimeout(run, 220); };
@@ -350,6 +364,7 @@ VIEWS.overview = async main => {
         .map(([label, n, view]) => h("div", { class: "stat", style: "cursor:pointer", onclick: () => go(state.mod, view) }, h("b", {}, n), h("span", {}, label)))),
     playtestPanel(),
     detailsPanel(),
+    setIconPanel(),
     h("h2", {}, "Check ", h("span", { class: "badge " + (v.valid ? "ok" : "bad") }, v.valid ? "ready to play" : "needs fixes")),
     v.errors.length || v.warnings.length ? null : h("p", { class: "sub" }, "No problems found."),
     ...(v.issues || []).map(issueRow),
@@ -361,6 +376,27 @@ VIEWS.overview = async main => {
     h("button", { class: "danger", onclick: () => uninstallMod(d.mod.id, d.mod.name) }, "Uninstall " + (d.mod.name || d.mod.id))));
 };
 
+// The set icon: the mod set's emblem in the game's collection set filter, beside the original sets' icons.
+function setIconPanel() {
+  const box = h("div", { class: "panel" });
+  const draw = async () => {
+    const i = await api(`/api/mods/${state.mod}/set-icon`);
+    box.innerHTML = "";
+    const pic = h("img", { style: "width:64px;height:64px;border-radius:6px;background:#1b1d22;padding:6px" });
+    if (i.has_icon) pic.src = `/mod-file/${state.mod}/art/set-icon.png?${Date.now()}`; else pic.style.visibility = "hidden";
+    const up = h("input", { type: "file", accept: ".png,.jpg,.jpeg", class: "hidden" });
+    up.onchange = async () => { const f = up.files[0]; if (!f) return; const path = await act(() => upload(f)); await act(() => api(`/api/mods/${state.mod}/set-icon`, { method: "POST", body: { image: path } }), "Set icon saved"); draw(); };
+    box.append(h("div", { class: "row", style: "align-items:center;gap:8px;margin-top:0" }, pic,
+      h("button", { onclick: () => up.click() }, "Choose image…"),
+      h("button", { onclick: async () => { await act(() => api(`/api/mods/${state.mod}/set-icon`, { method: "POST", body: {} }), "Badge drawn from the mod's initials"); draw(); } }, "Initials badge"),
+      i.has_icon ? h("button", { onclick: async () => { await act(() => api(`/api/mods/${state.mod}/set-icon`, { method: "DELETE" }), "Set icon removed"); draw(); } }, "Use the default badge") : null, up),
+      h("p", { class: "sub" }, (i.has_icon ? "The game shows this icon" : "The game shows TESL: Everlasting's default mod-set badge (a ring and a star)") +
+        " for this mod's cards in Collection > set filter. A square image works best (it is cropped and scaled to 128 × 128); the original icons are flat light emblems on transparency."));
+  };
+  draw();
+  return h("div", {}, h("h2", {}, "Set icon"), box);
+}
+
 // Uninstall a mod (enabled or not): it is turned off and its folder moves to the suite's trash; Load order can restore it.
 async function uninstallMod(id, name) {
   if (!confirm(`Uninstall ${name || id}?
@@ -368,6 +404,15 @@ async function uninstallMod(id, name) {
 It is turned off and moved to the suite's trash. Load order > Uninstalled mods brings it back.`)) return;
   try { await act(() => api(`/api/mods/${encodeURIComponent(id)}/uninstall`, { method: "POST", body: {} }), "Uninstalled " + (name || id)); } catch (e) { return; }
   if (state.mod === id) go(null, "loadorder"); else refresh();
+}
+
+// Delete a mod for good (Load order): no trash and no undo, so it asks first and says so.
+async function deleteForGood(name, url, then) {
+  if (!confirm(`Delete ${name} permanently?
+
+Its files, its copies in the suite's trash and its undo history are deleted. This can't be undone.`)) return;
+  try { await act(() => api(url, { method: "POST", body: {} }), "Deleted " + name); } catch (e) { return; }
+  await loadMods(); then();
 }
 
 // Recent changes of a mod with Undo / Redo (also Ctrl+Z / Ctrl+Y anywhere outside a text field).
@@ -485,11 +530,12 @@ VIEWS.cards = async main => {
   if (d.cards.length) main.append(gamePreviewBar(d.cards.some(c => c.preview) ? (d.cards.some(c => c.preview_stale) ? "Some cards changed since their game preview." : "Showing the game's own drawing of each card.") : "Cards show their art until you make game previews.", ["cards"]));
   for (const c of d.cards) grid.append(h("div", { class: "tile" + (c.preview ? " game-preview" : ""), title: (c.text || "").replace(/<[^>]+>/g, "") }, h("img", { src: c.preview || c.art || "", alt: c.name }), c.preview ? null : h("div", { class: "cost" }, c.cost ?? ""),
     h("div", { class: "cap" }, h("b", {}, c.name), h("small", {}, dots(c), ` ${c.type}${c.type === "Creature" ? ` ${c.attack}/${c.health}` : ""}`)),
-    h("button", { style: "margin:0 10px 10px", onclick: e => { e.stopPropagation(); editDialog("card", c.slug, "Edit " + c.name, [
+    h("button", { style: "margin:0 0 10px 10px", title: "Open this card in the card builder (stats, art, keywords and abilities)", onclick: e => { e.stopPropagation(); loadForEdit(c); } }, "Edit"),
+    h("button", { style: "margin:0 10px 10px 6px", title: "Name, stats, rarity, text, arena and art only", onclick: e => { e.stopPropagation(); editDialog("card", c.slug, "Details of " + c.name, [
       ["name", "Name", "text", c.name], ["cost", "Cost", "number", c.cost], ["attack", "Power", "number", c.attack], ["health", "Health", "number", c.health],
       ["rarity", "Rarity", "select", c.rarity, [["Common", "Common"], ["Rare", "Rare"], ["Epic", "Epic"], ["Legendary", "Legendary"]]],
       ["text", "Card text", "textarea", (c.text || "")], ["arena", "In Solo and Versus Arena drafts", "checkbox", c.arena !== false],
-      ["art", "New art", "file", null, "image/*"]]); } }, "Edit"),
+      ["art", "New art", "file", null, "image/*"]]); } }, "Details"),
     h("button", { class: "danger", style: "margin:0 10px 10px", title: "Delete this card (Undo brings it back)", onclick: e => { e.stopPropagation();
       const u = `/api/mods/${encodeURIComponent(state.mod)}/cards/${encodeURIComponent(c.slug)}`; deleteItem(c.name, u, u + "/usage"); } }, "Delete")));
   if (!d.cards.length) grid.append(h("p", { class: "sub" }, "No cards yet."));
@@ -521,18 +567,24 @@ VIEWS.cards = async main => {
       refresh(); }, { placeholder: "Search an original card to change…" })),
     h("h2", {}, "New card"));
 
+  const createLabel = document.createTextNode("Create card");
+  const cancelEdit = h("button", { class: "hidden", onclick: () => refresh() }, "Cancel edit");
   const f = { name: h("input", { placeholder: "Card name" }), cost: h("input", { type: "number", min: 0 }), attack: h("input", { type: "number", min: 0 }),
     health: h("input", { type: "number", min: 0 }), rarity: h("select", {}, ["", "Common", "Rare", "Epic", "Legendary"].map(r => h("option", { value: r }, r || "(template's)"))),
     text: h("textarea", { placeholder: "Leave empty to use the abilities' own text" }), unique: h("input", { type: "checkbox" }) };
   // rules: null = the template's own rules untouched; otherwise the list of abilities below (and keywords) define them.
-  const sel = { template: null, art: null, artSrc: null, rules: null, keywords: {}, keywordsTouched: false };
+  const sel = { template: null, art: null, artSrc: null, rules: null, keywords: {}, keywordsTouched: false, rulesTouched: false, editing: null, loadedText: "" };
   const previewBox = h("div", {}), cropsBox = h("div", {}), rulesBox = h("div", {}), notesBox = h("div", {});
   const tLabel = h("div", { class: "sub" }, "Pick a template card →");
   const autoText = () => {
     const parts = [];
-    const kws = Object.entries(sel.keywords).filter(([, v]) => v).map(([k, v]) => v === true ? k : `${k} ${v}`);
-    if (kws.length) parts.push(kws.join(", "));
-    (sel.rules || []).forEach(r => parts.push(r.text));
+    // as the original cards: the game draws keywords such as Guard from the card itself; only rule keywords are written
+    const said = { "Immune to Silence": "Immune to Silence.", "Can't attack": "Can't attack.", "Attacks either lane": "May attack creatures in any lane.", "Ignores Guards": "Ignores Guards." };
+    const on = Object.keys(said).filter(k => sel.keywords[k]);
+    if (on.includes("Ignores Guards") && on.includes("Attacks either lane")) parts.push("Ignores Guards and may attack creatures in any lane.");
+    else on.forEach(k => parts.push(said[k]));
+    if (sel.rules) sel.rules.forEach(r => parts.push(r.text));
+    else if (sel.template && sel.template.text) parts.push(sel.template.text);   // the template's rules keep its text
     return parts.join("\n");
   };
   const draw = () => {
@@ -544,7 +596,7 @@ VIEWS.cards = async main => {
   };
   const addAbilities = async (card, only) => {
     const info = await api(`/api/cards/${card.id}/abilities`);
-    sel.rules = sel.rules || [];
+    sel.rules = sel.rules || []; sel.rulesTouched = true;
     for (const ab of info.abilities) if (!only || only === ab.id)
       sel.rules.push({ card: info.id, cardName: info.name, ability: ab.id, label: ab.label, text: (info.text || "").replace(/<[^>]+>/g, "").replace(info.name, f.name.value || info.name),
         params: ab.params.map(p => ({ ...p, key: p.path.join("."), now: p.value })) });
@@ -559,33 +611,42 @@ VIEWS.cards = async main => {
       const inputs = r.params.map(p => {
         if (p.type === "card") {
           const name = h("small", { class: "sub" }, " card " + p.now);
-          api(`/api/cards?collectible=0&q=${p.now}&limit=1`).then(res => { if (res.cards[0]) name.textContent = " " + res.cards[0].name; });
+          api(`/api/cards?collectible=0&mods=1&q=${p.now}&limit=1`).then(res => { if (res.cards[0]) name.textContent = " " + res.cards[0].name; });
           return h("div", { class: "field" }, h("label", {}, p.label), h("div", { style: "display:flex;gap:6px;align-items:center" },
-            h("button", { onclick: () => modal(h("div", {}, h("h1", {}, "Pick the card"), cardPicker(c => { p.now = c.id; name.textContent = " " + c.name; closeModal(); }, { all: true }))) }, "Change…"), name));
+            h("button", { onclick: () => modal(h("div", {}, h("h1", {}, "Pick the card"), cardPicker(c => { p.now = c.id; sel.rulesTouched = true; name.textContent = " " + c.name + (c.mod ? ` (mod: ${c.mod})` : ""); closeModal(); }, { all: true, mods: true }))) }, "Change…"), name));
         }
         const inp = h("input", { type: "number", value: p.now, style: "width:90px" });
         inp.oninput = () => {
-          const before = p.now; p.now = inp.value === "" ? p.value : +inp.value;
-          // keep the ability's text in step when the old number appears exactly once in it (the server does the same on save)
-          const pat = new RegExp("(?<![\\d\\w/])" + Math.abs(before) + "(?![\\d\\w/])", "g");
-          if (before !== p.now && (r.text.match(pat) || []).length === 1) { r.text = r.text.replace(pat, String(Math.abs(p.now))); textEl.textContent = r.text; }
+          const before = p.now; p.now = inp.value === "" ? p.value : +inp.value; sel.rulesTouched = true;
+          // keep the ability's text in step (the server does the same on save): a power or health change rewrites its side of
+          // the one "+P/+H" in the text, sign included; another number is rewritten when it appears exactly once
+          const signed = v => (v < 0 ? "-" : "+") + Math.abs(v);
+          const pair = /([+-])(\d+)\/([+-])(\d+)/g;
+          if (before !== p.now && (p.label === "Power change" || p.label === "Health change") && (r.text.match(pair) || []).length === 1) {
+            r.text = r.text.replace(pair, (m, a, b, c, d) => p.label === "Power change" ? signed(p.now) + "/" + c + d : a + b + "/" + signed(p.now));
+            textEl.textContent = r.text;
+          } else {
+            const pat = new RegExp("(?<![\\d\\w/])(?<!/[+-])" + Math.abs(before) + "(?![\\d\\w/])", "g");
+            if (before !== p.now && (r.text.match(pat) || []).length === 1) { r.text = r.text.replace(pat, String(Math.abs(p.now))); textEl.textContent = r.text; }
+          }
           draw(); };
         return h("div", { class: "field" }, h("label", {}, p.label), inp);
       });
       rulesBox.append(h("div", { class: "panel", style: "margin-bottom:10px;padding:12px" },
         h("div", { style: "display:flex;gap:8px;align-items:center" }, h("b", { style: "flex:1" }, r.label, h("span", { class: "sub" }, " — from " + r.cardName)),
-          h("button", { title: "Remove", onclick: () => { sel.rules.splice(i, 1); drawRules(); draw(); } }, "✕")),
+          h("button", { title: "Remove", onclick: () => { sel.rules.splice(i, 1); sel.rulesTouched = true; drawRules(); draw(); } }, "✕")),
         textEl,
         inputs.length ? h("div", { class: "row" }, inputs) : h("small", { class: "sub" }, "No adjustable numbers.")));
     });
   };
+  const kwInputs = {};
   const kwBox = h("div", { style: "display:flex;flex-wrap:wrap;gap:10px 18px" }, kwDefs.map(k => {
     if (k.kind === "int") {
-      const n = h("input", { type: "number", min: 0, value: 0, style: "width:64px" });
+      const n = h("input", { type: "number", min: 0, value: 0, style: "width:64px" }); kwInputs[k.label] = n;
       n.oninput = () => { sel.keywords[k.label] = +n.value || 0; sel.keywordsTouched = true; draw(); };
       return h("label", { style: "display:flex;gap:6px;align-items:center;color:var(--text)" }, k.label, n);
     }
-    const cb = h("input", { type: "checkbox" });
+    const cb = h("input", { type: "checkbox" }); kwInputs[k.label] = cb;
     cb.onchange = () => { sel.keywords[k.label] = cb.checked; sel.keywordsTouched = true; draw(); };
     return h("label", { class: "switch" }, cb, h("span", { class: "knob" }), h("span", {}, k.label));
   }));
@@ -596,7 +657,9 @@ VIEWS.cards = async main => {
     const info = await api(`/api/cards/${c.id}/abilities`);
     donorBox.innerHTML = "";
     donorBox.append(h("div", { class: "sub", style: "margin:8px 0" }, (info.text || "").replace(/<[^>]+>/g, "")));
-    if (!info.abilities.length) donorBox.append(h("p", { class: "sub" }, "This card has no abilities (keywords only)."));
+    if (!info.abilities.length) donorBox.append(h("p", { class: "sub" }, "This card has no abilities, only keywords" +
+      (info.keywords && Object.keys(info.keywords).filter(k => info.keywords[k]).length ? " (" + Object.keys(info.keywords).filter(k => info.keywords[k]).join(", ") + ")" : "") +
+      ". Turn the same keywords on under Keywords."));
     info.abilities.forEach(ab => donorBox.append(h("button", { style: "margin:0 6px 6px 0", onclick: () => addAbilities(c, ab.id) }, "Add: " + ab.label)));
   }, { all: true, placeholder: "Search a card with the ability you want…" }), donorBox);
   const rulesPanel = h("div", { class: "panel", style: "margin-top:14px" }, h("h2", { style: "margin-top:0" }, "Rules"),
@@ -604,7 +667,7 @@ VIEWS.cards = async main => {
     h("div", { class: "toolbar" },
       h("button", { onclick: () => addPanel.classList.toggle("hidden") }, "＋ Add an ability from a card"),
       h("button", { onclick: async () => { if (!sel.template) return toast("Pick a template card first.", true); sel.rules = []; await addAbilities(sel.template); } }, "Start from the template's rules"),
-      h("button", { onclick: () => { sel.rules = null; drawRules(); draw(); } }, "Use the template's rules as they are")),
+      h("button", { onclick: () => { sel.rules = null; sel.rulesTouched = true; drawRules(); draw(); } }, "Use the template's rules as they are")),
     addPanel, notesBox);
   const form = h("div", { class: "panel" },
     field("Name", f.name), h("div", { class: "row" }, field("Cost", f.cost), field("Power", f.attack), field("Health", f.health), field("Rarity", f.rarity)),
@@ -612,7 +675,8 @@ VIEWS.cards = async main => {
     h("div", { class: "field" }, h("label", {}, "Art (square, painted; the game shows the top band in hand and a centred circle on the board)"),
       dropZone("Drop an image or click to choose", "image/*", (path, src) => { sel.art = path; sel.artSrc = src; draw(); }), cropsBox),
     h("label", { class: "switch" }, f.unique, h("span", { class: "knob" }), h("span", {}, "Unique (one copy per deck)")),
-    h("div", { class: "toolbar" }, h("span", { class: "grow" }), h("button", { class: "primary", onclick: async () => {
+    h("div", { class: "toolbar" }, h("span", { class: "grow" }), cancelEdit, h("button", { class: "primary", onclick: async () => {
+      if (sel.editing) return saveEdit();
       if (!sel.template) return toast("Pick a template card first.", true);
       const body = { name: f.name.value, template: String(sel.template.id), cost: f.cost.value, attack: f.attack.value, health: f.health.value,
         rarity: f.rarity.value, text: f.text.value, art: sel.art, unique: f.unique.checked || null };
@@ -621,7 +685,54 @@ VIEWS.cards = async main => {
       if (sel.keywordsTouched) body.keywords = sel.keywords;
       const res = await act(() => api(`/api/mods/${state.mod}/cards`, { method: "POST", body }), "Card created");
       (res.card.notes || []).forEach(n => toast("Check: " + n));
-      refresh(); } }, "Create card")));
+      refresh(); } }, createLabel)));
+  // FRG-13 Edit: the builder opens with the card as it was built (template, keywords, abilities and their numbers)
+  async function loadForEdit(c) {
+    const b = c.build || {};
+    sel.editing = c; sel.art = null; sel.artSrc = c.art || null; sel.rulesTouched = false; sel.keywordsTouched = false;
+    f.name.value = c.name || ""; f.cost.value = c.cost ?? ""; f.attack.value = c.attack ?? ""; f.health.value = c.health ?? "";
+    f.rarity.value = c.rarity || ""; f.unique.checked = !!c.unique;
+    f.text.value = (c.text || ""); sel.loadedText = f.text.value;
+    sel.template = { id: b.rules_template ?? b.template ?? c.id, name: b.template_name || c.name, cost: c.cost, attack: c.attack, health: c.health, type: c.type };
+    tLabel.textContent = "Template: " + sel.template.name + " (kept when editing)";
+    const own = await api(`/api/cards/${c.id}/abilities`);
+    sel.keywords = {};
+    for (const k of kwDefs) {
+      const v = (b.keywords && k.label in b.keywords) ? b.keywords[k.label] : (own.keywords || {})[k.label];
+      const inp = kwInputs[k.label];
+      if (k.kind === "int") { inp.value = +v || 0; if (+v) sel.keywords[k.label] = +v; }
+      else { inp.checked = !!v; if (v) sel.keywords[k.label] = true; }
+    }
+    sel.rules = null;
+    if (Array.isArray(b.abilities)) {
+      sel.rules = [];
+      for (const spec of b.abilities) {
+        const info = await api(`/api/cards/${encodeURIComponent(spec.card)}/abilities`);
+        const ab = info.abilities.find(a => a.id === spec.ability);
+        if (!ab) { toast(`${info.name}: ability ${spec.ability} not found; it was left out`, true); continue; }
+        const params = ab.params.map(p => { const key = p.path.join("."); const set = (spec.params || {})[key]; return { ...p, key, now: set === undefined ? p.value : set }; });
+        sel.rules.push({ card: info.id, cardName: info.name, ability: ab.id, label: ab.label, text: (info.text || "").replace(/<[^>]+>/g, "").replace(info.name, c.name), params });
+      }
+    }
+    createLabel.textContent = "Save changes to " + c.name; cancelEdit.classList.remove("hidden");
+    drawRules(); draw();
+    form.scrollIntoView({ behavior: "smooth", block: "start" });
+    toast("Editing " + c.name + ": change anything, then Save changes.");
+  }
+  async function saveEdit() {
+    const c = sel.editing;
+    const body = { name: f.name.value, cost: f.cost.value, attack: f.attack.value, health: f.health.value, rarity: f.rarity.value, unique: f.unique.checked, art: sel.art };
+    if (sel.rulesTouched || sel.keywordsTouched) {   // keywords alone: the card keeps its rules and its text
+      if (sel.rulesTouched && sel.rules) body.abilities = sel.rules.map(r => ({ card: String(r.card), ability: r.ability,
+        params: Object.fromEntries(r.params.filter(p => p.now !== p.value).map(p => [p.key, p.now])) }));
+      else if (sel.rulesTouched) body.rules_from = String(sel.template.id);   // "Use the template's rules as they are"
+      body.keywords = Object.fromEntries(kwDefs.map(k => [k.label, k.kind === "int" ? (+sel.keywords[k.label] || 0) : !!sel.keywords[k.label]]));
+    }
+    if (f.text.value !== sel.loadedText) body.text = f.text.value;   // unchanged text: rewritten from the rules when they changed
+    const res = await act(() => api(`/api/mods/${encodeURIComponent(state.mod)}/edit/card/${encodeURIComponent(c.slug)}`, { method: "POST", body }), "Saved " + (f.name.value || c.name));
+    ((res && res.card && res.card.notes) || []).forEach(n => toast("Check: " + n));
+    refresh();
+  }
   const right = h("div", {},
     h("div", { class: "panel" }, h("b", {}, "Template card"), tLabel, cardPicker(c => { sel.template = c; tLabel.textContent = "Template: " + c.name; draw(); }, { all: true })),
     rulesPanel);
@@ -639,8 +750,9 @@ VIEWS.decks = async main => {
     : k.banner ? h("img", { src: k.banner, style: "aspect-ratio:4/1" }) : null,
     h("div", { class: "cap" }, h("b", {}, k.name), h("small", {}, `${k.total} cards`)),
     h("button", { style: "margin:0 10px 10px", onclick: () => editDialog("deck", k.slug, "Edit " + k.name, [
-      ["name", "Name", "text", k.name], ["cards_spec", "Cards (one per line: Name x3)", "textarea", (k.cards || []).map(e => `${e.name} x${e.count}`).join("\n")],
-      ["art_card", "Banner card (name)", "text", ""]]) }, "Edit"),
+      ["name", "Name", "text", k.name], ["cards_spec", k.repeats ? "Cards (one per line: Name x3). A card was listed more than once: saving combines its copies." : "Cards (one per line: Name x3)", "textarea",
+        (k.cards || []).map(e => `${e.name} x${e.count}`).join("\n")],
+      ["art_card", "Banner card (name)", "text", ""]], k.repeats ? { combine: true } : {}) }, "Edit"),
     h("button", { class: "danger", style: "margin:0 10px 10px", title: "Delete this deck (Undo brings it back)",
       onclick: () => deleteItem(k.name, `/api/mods/${encodeURIComponent(state.mod)}/decks/${encodeURIComponent(k.slug)}`) }, "Delete")));
   if (!d.decks.length) grid.append(h("p", { class: "sub" }, "No decks yet."));
@@ -775,7 +887,14 @@ VIEWS.sounds = async main => {
   await audioSupportBar(main);
   // mod card voices
   main.append(h("h2", {}, "Your cards' voice lines"));
-  const cards = h("div", { class: "panel" });
+  // FRG-14: new lines are levelled to the game's own card voices; the adjustment makes them louder or quieter than that
+  const vol = h("input", { type: "number", min: -12, max: 12, step: 1, value: 0, style: "width:70px" });
+  const cards = h("div", { class: "panel" }, h("div", { class: "toolbar", style: "margin-top:0" },
+    h("label", { style: "display:flex;gap:6px;align-items:center;color:var(--text)" }, "Volume (dB)", vol),
+    h("small", { class: "sub grow" }, "New lines are matched to the loudness of the game's own card voices, then made louder (+) or quieter (−) by this much."),
+    h("button", { title: "Level every line already attached (the old files go to the trash)", onclick: async () => {
+      const r = await act(() => api(`/api/mods/${state.mod}/card-voice-level`, { method: "POST", body: { volume_db: +vol.value || 0 } }), "Lines levelled");
+      if (r) toast(`${r.lines.filter(x => x.levelled).length} line(s) levelled to ${r.target_lufs} LUFS`); } }, "Level existing lines")));
   for (const c of d.card_voices || []) {
     const lines = h("div", { style: "display:flex;flex-wrap:wrap;gap:8px 18px;margin-top:6px" });
     for (const [slot, what] of Object.entries(d.voice_slots || {})) {
@@ -787,7 +906,7 @@ VIEWS.sounds = async main => {
           await act(() => api(`/api/mods/${state.mod}/card-voice?card=${encodeURIComponent(c.slug)}&line=${slot}`, { method: "DELETE" }), "Line removed"); refresh(); } }, "✕"));
       else cell.append(h("small", { class: "sub" }, c.voice_of ? "borrowed" : "—"));
       cell.append(dropZone(own ? "replace" : "add", "audio/*", async p => {
-        await act(() => api(`/api/mods/${state.mod}/card-voice`, { method: "POST", body: { card: c.slug, line: slot, file: p } }), `${c.card}: ${slot} line set`); refresh(); }));
+        await act(() => api(`/api/mods/${state.mod}/card-voice`, { method: "POST", body: { card: c.slug, line: slot, file: p, volume_db: +vol.value || 0 } }), `${c.card}: ${slot} line set`); refresh(); }));
       lines.append(cell);
     }
     cards.append(h("div", { style: "padding:8px 0;border-bottom:1px solid var(--line)" }, h("b", {}, c.card), " ",
@@ -1091,13 +1210,23 @@ VIEWS.settings = async main => {
   const blender = h("input", { value: st.blender || "", placeholder: st.blender_found ? "found: " + st.blender_found : "not found: only needed for FBX, .blend, DAE, 3DS, STL, PLY and USD models" });
   const ffmpeg = h("input", { value: st.ffmpeg || "", placeholder: st.ffmpeg_found ? "found: " + st.ffmpeg_found : "not found: needed to convert MP3, FLAC and M4A" });
   const lines = t => t.value.split("\n").map(x => x.trim()).filter(Boolean);
+  const picker = await api("/api/pick-folder").catch(() => ({ available: false }));
+  const browse = box => picker.available ? h("div", { class: "toolbar", style: "margin-top:4px" }, h("button", { onclick: async () => {
+      let r; try { r = await fetch("/api/pick-folder", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).then(x => x.json()); } catch (e) { r = { error: e.message }; }
+      if (r.error) return toast(r.error, true);
+      if (!r.folder || lines(box).includes(r.folder)) return;
+      box.value = lines(box).concat(r.folder).join("\n"); box.dispatchEvent(new Event("input", { bubbles: true }));
+    } }, "Browse…"))
+    : h("small", { class: "sub" }, "Browse opens a folder picker in the TESL Forge window. Here in a browser, type the folder.");
   main.append(h("div", { class: "panel" },
-    field("Extra game folders", dirs, "More installs of The Elder Scrolls Legends (a second copy, a Bethesda.net install). The one next to TESL Forge and your Steam libraries are found automatically."),
+    field("Extra game folders", dirs, "More installs of The Elder Scrolls Legends (a second copy, a Bethesda.net install). Forge uses the first game folder that has TESL: Everlasting. The one next to TESL Forge and your Steam libraries are found automatically."),
+    browse(dirs),
     field("Extra Steam folders", steam, "Only if Steam keeps your games somewhere TESL Forge does not look."),
+    browse(steam),
     field("Blender (blender.exe)", blender), field("ffmpeg", ffmpeg),
     h("div", { class: "toolbar" }, h("span", { class: "grow" }), h("button", { class: "primary", onclick: async () => {
       const r = await act(() => api("/api/settings", { method: "POST", body: { game_dirs: lines(dirs), steam_dirs: lines(steam), blender: blender.value.trim(), ffmpeg: ffmpeg.value.trim() } }), "Settings saved");
-      if (r) route(); } }, "Save"))));
+      if (r) { try { $("#game-path").textContent = "Game: " + (await api("/api/info")).game; } catch (e) { /* no game folder found yet */ } route(); } } }, "Save"))));
 };
 
 VIEWS.translations = async main => {
@@ -1470,7 +1599,8 @@ VIEWS.modes = async main => {
   const d = state.detail;
   const opt = await api(`/api/mods/${state.mod}/mode-options`);
   const laneInfo = Object.fromEntries(opt.lanes.map(l => [l.type, l]));
-  main.append(h("h1", {}, "Game modes"), h("p", { class: "sub" }, "Custom matches against the AI: choose the lanes, each side's health, magicka, runes, deck and starting cards, turn rules, the board and a gold reward. In the game: press F10, set \"Practice mode\" to your mode, then Play > Practice."));
+  main.append(h("h1", {}, "Game modes"), h("p", { class: "sub" }, "Custom matches against the AI: choose the lanes, each side's health, magicka, runes, deck and starting cards, turn rules, the board and a gold reward. In the game: Play > Solo Play > Game Modes shows a tile for each mode (its name, the first part of its description and your tile art), then the game's own deck picker. A mode whose AI difficulty is \"chosen\" asks for the difficulty first."),
+    h("p", { class: "sub" }, `The Game Modes screen comes with TESL: Everlasting ${(await api("/api/info")).native_ui_engine || "1.0.8"}. Older versions offer the same modes in F10 > Practice mode, then Play > Practice.`));
   const list = h("div", { class: "panel" });
   for (const m of d.modes || []) list.append(h("div", { class: "row", style: "align-items:center;gap:10px;padding:6px 0;border-bottom:1px solid var(--line)" },
     h("div", { style: "flex:1;min-width:0" }, h("b", {}, m.name), h("br"), h("small", { class: "sub" }, (m.description || "") + `  ·  lanes ${m.lanes.map(l => (laneInfo[l.type] || {}).label || l.type).join(" / ")}`)),
@@ -1485,15 +1615,25 @@ VIEWS.modes = async main => {
   async function form(m) {
     m = m || { name: "", description: "", lanes: [{ type: "Default", size: 4 }, { type: "Stealth", size: 4 }], player: {}, opponent: {}, first: "random", difficulty: "chosen", rules: {} };
     editor.innerHTML = "";
-    const name = h("input", { value: m.name, placeholder: "Mode name" }), desc = h("input", { value: m.description || "", placeholder: "One line for the F10 menu" });
+    const name = h("input", { value: m.name, placeholder: "Mode name" }), desc = h("input", { value: m.description || "", placeholder: "One line; the tile shows it up to the first full stop" });
+    let image;   // undefined: keep, "": remove, path: new art
+    const pic = h("img", { style: "width:96px;height:96px;object-fit:cover;border-radius:6px;background:var(--line)" });
+    const showPic = src => { pic.src = src || ""; pic.style.visibility = src ? "visible" : "hidden"; };
+    showPic(m.image ? `/mod-file/${state.mod}/${m.image}` : null);
+    const up = h("input", { type: "file", accept: ".png,.jpg,.jpeg", class: "hidden" });
+    up.onchange = async () => { const f = up.files[0]; if (!f) return; image = await act(() => upload(f)); showPic(URL.createObjectURL(f)); };
+    const art = h("div", { class: "row", style: "align-items:center;gap:8px" }, pic,
+      h("button", { onclick: () => up.click() }, "Tile art…"), h("button", { onclick: () => { image = ""; showPic(null); } }, "No art"), up,
+      h("small", { class: "sub" }, "Square art for the mode's tile in Game Modes (cropped to the tile; the title bar covers the bottom fifth). The tile's icon shows the mode's AI difficulty."));
     const battle = battleEditor(m, opt, d);
     editor.append(h("h2", {}, m.slug ? "Edit " + m.name : "New mode"),
-      h("div", { class: "panel" }, h("div", { class: "row" }, field("Name", name), field("Description", desc))),
+      h("div", { class: "panel" }, h("div", { class: "row" }, field("Name", name), field("Description", desc)), field("Tile", art)),
       battle,
       h("div", { class: "toolbar" }, h("span", { class: "grow" }), h("button", { onclick: () => { editor.innerHTML = ""; } }, "Cancel"),
         h("button", { class: "primary", onclick: async () => {
           if (!name.value) return toast("Name the mode.", true);
           const body = { name: name.value, description: desc.value, ...battle._get() };
+          if (image !== undefined) body.image = image;
           await act(() => api(`/api/mods/${state.mod}/modes`, { method: "POST", body }), "Mode saved");
           refresh(); } }, "Save mode")));
     editor.scrollIntoView({ behavior: "smooth" });
@@ -1593,6 +1733,101 @@ function battleEditor(m, opt, d, extra = {}) {
 }
 
 // ---- Stories -----------------------------------------------------------------------------------------------------------
+// ---- Menus (FRG-8): the mod's tiles in the game's real menus and its own screens of tiles --------------------------------
+VIEWS.menus = async main => {
+  const m = await api(`/api/mods/${state.mod}/menus`);
+  const engine = (await api("/api/info")).native_ui_engine || "1.0.8";
+  main.append(h("h1", {}, "Menus"), h("p", { class: "sub" },
+    "Put your mod into the game's real menus. An entry is a tile in a game menu; it opens one of your screens, the Game Modes list or one game mode. " +
+    "A screen is a title and tiles, drawn with the game's own tiles; a tile opens another screen, the Game Modes list or a game mode, or shows a locked text. " +
+    `Back works as everywhere in the game. Needs TESL: Everlasting ${engine} or later; older versions ignore menus and load the rest of the mod.`));
+  const targets = () => [["", "— choose —"], ...m.screens.map(s => ["screen:" + s.id, "Screen: " + s.title]), ["modes", "The Game Modes list"],
+    ...m.modes.map(k => ["mode:" + k, "Game mode: " + k])];
+  const targetSelect = (value) => { const s = h("select", {}, targets().map(([v, l]) => h("option", { value: v }, l))); s.value = value || ""; return s; };
+  const describe = a => !a ? "?" : a === "modes" ? "the Game Modes list" : a.startsWith("mode:") ? "game mode " + a.slice(5)
+    : "screen " + ((m.screens.find(s => "screen:" + s.id === a) || {}).title || a.slice(7));
+  const pic = rel => rel ? h("img", { src: `/mod-file/${state.mod}/ui/${rel}?${Date.now()}`, style: "width:64px;height:64px;object-fit:cover;border-radius:6px" })
+    : h("div", { style: "width:64px;height:64px;border-radius:6px;background:var(--line)" });
+  const save = async (body, msg) => { await act(() => api(`/api/mods/${state.mod}/menus`, { method: "POST", body }), msg); refresh(); };
+  const del = async (kind, id, extra, msg) => { await act(() => api(`/api/mods/${state.mod}/menus/${kind}/${encodeURIComponent(id)}${extra || ""}`, { method: "DELETE" }), msg); refresh(); };
+
+  // entries
+  main.append(h("h2", {}, "Entries in the game's menus"));
+  const ent = h("div", { class: "panel" });
+  for (const e of m.entries) ent.append(h("div", { style: "display:flex;gap:10px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line)" },
+    pic(e.image), h("div", { style: "flex:1" }, h("b", {}, e.title), " ", h("small", { class: "sub" }, e.subtitle || ""), h("br"),
+      h("small", { class: "sub" }, `${m.places[e.place] || e.place} · opens ${describe(e.screen ? "screen:" + e.screen : e.action)} · order ${e.order ?? 100}`)),
+    h("button", { class: "danger", title: "Remove this entry (Undo brings it back)", onclick: () => del("entry", e.id, "", "Entry removed") }, "✕")));
+  if (!m.entries.length) ent.append(h("p", { class: "sub" }, "No entries yet: the mod shows only in Game Modes (if it has modes)."));
+  const eTitle = h("input", { placeholder: "Tile title, e.g. Challenges" }), eSub = h("input", { placeholder: "Second line, e.g. Hand-made fights" });
+  const ePlace = h("select", {}, Object.entries(m.places).map(([k, v]) => h("option", { value: k }, v)));
+  const eTarget = targetSelect(), eOrder = h("input", { type: "number", value: 100, style: "width:90px" });
+  let eImage = null;
+  ent.append(h("h3", {}, "New entry"), h("div", { class: "row" }, field("Title", eTitle), field("Subtitle", eSub)),
+    h("div", { class: "row" }, field("Menu", ePlace), field("Opens", eTarget), field("Order", eOrder)),
+    field("Tile art (square, optional)", dropZone("Drop an image or click to choose", "image/*", p => { eImage = p; })),
+    h("div", { class: "toolbar" }, h("span", { class: "grow" }), h("button", { class: "primary", onclick: () => {
+      const t = eTarget.value; if (!t) return toast("Choose what the entry opens.", true);
+      save({ kind: "entry", title: eTitle.value, subtitle: eSub.value, place: ePlace.value, screen: t.startsWith("screen:") ? t.slice(7) : null,
+        action: t.startsWith("screen:") ? null : t, image: eImage, order: +eOrder.value || 100 }, "Entry saved"); } }, "Add entry")));
+  main.append(ent);
+
+  // screens
+  main.append(h("h2", {}, "Screens"));
+  for (const s of m.screens) {
+    const box = h("div", { class: "panel", style: "margin-bottom:14px" },
+      h("div", { style: "display:flex;gap:8px;align-items:center" }, h("b", { style: "flex:1;font-size:1.1em" }, s.title, h("small", { class: "sub" }, `  screen:${s.id}`)),
+        h("button", { class: "danger", title: "Remove this screen and its tiles (Undo brings it back)", onclick: () => del("screen", s.id, "", "Screen removed") }, "Remove screen")));
+    s.tiles.forEach((t, i) => box.append(h("div", { style: "display:flex;gap:10px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line)" },
+      pic(t.image), h("div", { style: "flex:1" }, h("b", {}, t.title), " ", h("small", { class: "sub" }, t.subtitle || ""), h("br"),
+        h("small", { class: "sub" }, t.locked ? `locked: “${t.locked}”` : "opens " + describe(t.action))),
+      h("button", { title: "Move up", disabled: i === 0, onclick: () => save({ kind: "move", screen: s.id, tile: t.id, to: i - 1 }, "Moved") }, "↑"),
+      h("button", { class: "danger", title: "Remove this tile", onclick: () => del("tile", t.id, `?screen=${encodeURIComponent(s.id)}`, "Tile removed") }, "✕"))));
+    if (!s.tiles.length) box.append(h("p", { class: "sub" }, "No tiles yet: the game needs at least one."));
+    const tTitle = h("input", { placeholder: "Tile title" }), tSub = h("input", { placeholder: "Second line" }), tLock = h("input", { placeholder: "Optional: e.g. Unlocks after chapter 1" });
+    const tTarget = targetSelect();
+    [...tTarget.options].filter(o => o.value === "screen:" + s.id).forEach(o => o.remove());   // a tile cannot open its own screen
+    let tImage = null;
+    box.append(h("details", {}, h("summary", {}, "Add a tile"),
+      h("div", { class: "row" }, field("Title", tTitle), field("Subtitle", tSub)), h("div", { class: "row" }, field("Opens", tTarget), field("Locked text", tLock)),
+      field("Tile art (square, optional)", dropZone("Drop an image or click to choose", "image/*", p => { tImage = p; })),
+      h("div", { class: "toolbar" }, h("span", { class: "grow" }), h("button", { class: "primary", onclick: () => {
+        if (!tTarget.value) return toast("Choose what the tile opens.", true);
+        save({ kind: "tile", screen: s.id, title: tTitle.value, subtitle: tSub.value, action: tTarget.value, locked: tLock.value || null, image: tImage }, "Tile added"); } }, "Add tile"))));
+    main.append(box);
+  }
+  const sTitle = h("input", { placeholder: "Screen title, e.g. CHALLENGES" });
+  main.append(h("div", { class: "panel" }, h("b", {}, "New screen"), h("div", { class: "toolbar" }, h("div", { class: "grow" }, sTitle),
+    h("button", { class: "primary", onclick: () => save({ kind: "screen", title: sTitle.value }, "Screen created") }, "Create screen"))));
+};
+
+// ---- Titles: player titles in the game's profile Titles tab --------------------------------------------------------------
+VIEWS.titles = async main => {
+  const t = await api(`/api/mods/${state.mod}/titles`);
+  const engine = (await api("/api/info")).native_ui_engine || "1.0.8";
+  main.append(h("h1", {}, "Titles"), h("p", { class: "sub" },
+    "Titles a player wears after their name, listed in the game's profile Titles tab with the game's rarity badges. A starting title is owned from the start; " +
+    "the others are earned from the mod's rewards with the entry title:<name> (a story choice, a game mode's win, a pack). Hidden titles are listed only once earned. " +
+    `Needs TESL: Everlasting ${engine} or later; older versions ignore titles and load the rest of the mod.`));
+  const box = h("div", { class: "panel" });
+  for (const x of t.titles) box.append(h("div", { style: "display:flex;gap:10px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line)" },
+    h("div", { style: "flex:1" }, h("b", {}, x.name), " ", h("span", { class: "badge" }, x.rarity || "Common"), x.starting ? h("span", { class: "badge ok" }, "starting") : null,
+      x.hidden ? h("span", { class: "badge" }, "hidden") : null, h("br"), h("small", { class: "sub" }, (x.description || "") + `  · reward entry title:${x.name}`)),
+    h("button", { class: "danger", title: "Remove this title (Undo brings it back)", onclick: async () => {
+      await act(() => api(`/api/mods/${state.mod}/titles/${encodeURIComponent(x.id)}`, { method: "DELETE" }), "Title removed"); refresh(); } }, "✕")));
+  if (!t.titles.length) box.append(h("p", { class: "sub" }, "No titles yet."));
+  const name = h("input", { placeholder: 'As worn after the name, e.g. "the Wanderer"' }), desc = h("input", { placeholder: "How it is earned (the profile shows it)" });
+  const rarity = h("select", {}, ["Common", "Rare", "Epic", "Legendary"].map(r => h("option", { value: r }, r)));
+  const hidden = h("input", { type: "checkbox" }), starting = h("input", { type: "checkbox" });
+  box.append(h("h3", {}, "New title"), h("div", { class: "row" }, field("Name", name), field("Rarity", rarity)), field("Description", desc),
+    h("div", { class: "toolbar" }, h("label", { class: "switch" }, hidden, h("span", { class: "knob" }), h("span", {}, "Hidden until earned")),
+      h("label", { class: "switch" }, starting, h("span", { class: "knob" }), h("span", {}, "Every player owns it")), h("span", { class: "grow" }),
+      h("button", { class: "primary", onclick: async () => {
+        const r = await act(() => api(`/api/mods/${state.mod}/titles`, { method: "POST", body: { name: name.value, description: desc.value, rarity: rarity.value, hidden: hidden.checked, starting: starting.checked } }), "Title saved");
+        if (r) toast(`Grant it with the reward entry ${r.reward_entry}`); refresh(); } }, "Save title")));
+  main.append(box);
+};
+
 VIEWS.stories = async main => {
   const d = state.detail;
   main.append(h("h1", {}, "Stories"), h("p", { class: "sub" }, "Story campaigns played from Play > Stories in the offline game: acts, chapters (episodes) with a map, events on the map (location discs) with dialogue, choices and battles. Choices can give cards or gold and unlock other events, so a story can branch. Voice lines are optional sound files per line."));
@@ -2086,6 +2321,7 @@ VIEWS.loadorder = async main => {
     cosmetic: ["Cosmetic", "Others would see it (avatars, card backs, emotes): multiplayer needs everyone to have it."],
     gameplay: ["Gameplay", "Changes play (cards, decks, rules, modes, stories): multiplayer only on servers where everyone has the same mods."] };
   const draw = async () => {
+    await loadMods();   // every change here (install, enable, disable, order, delete) also shows in the left MODS list
     body.innerHTML = "";
     const [rep, all] = await Promise.all([api("/api/compat"), api("/api/mods")]);
     const installed = all.mods || all;
@@ -2098,7 +2334,7 @@ VIEWS.loadorder = async main => {
       const skipped = !rep.order.includes(id);
       const meta = installed.find(m => m.id === id) || {};
       const cls = info ? CLASS[info.class] : null;
-      list.append(h("div", { class: "row", style: `grid-template-columns:32px 1fr auto auto auto auto;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--line);${skipped ? "opacity:.6" : ""}` },
+      list.append(h("div", { class: "row", style: `grid-template-columns:32px minmax(0,1fr) repeat(6, auto);align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--line);${skipped ? "opacity:.6" : ""}` },
         h("b", {}, String(i + 1)),
         h("div", {}, h("b", {}, meta.name || id), h("small", { class: "sub" }, `  ${id}  v${(info || meta).version || "?"}`), h("br"),
           skipped ? h("small", { style: "color:var(--red)" }, "Skipped by the game - see below") :
@@ -2119,6 +2355,7 @@ VIEWS.loadorder = async main => {
       h("div", {}, h("b", {}, m.name || m.id), h("small", { class: "sub" }, "  " + m.id)),
       h("div", { style: "display:flex;gap:6px" },
       h("button", { class: "danger", onclick: () => uninstallMod(m.id, m.name) }, "Uninstall"),
+      h("button", { class: "danger", title: "Delete this mod for good (no undo)", onclick: () => deleteForGood(m.name || m.id, `/api/mods/${encodeURIComponent(m.id)}/delete`, draw) }, "Delete permanently"),
       h("button", { onclick: async () => {
         try { await api(`/api/mods/${m.id}/enable`, { method: "POST", body: {} }); toast("Enabled " + m.id); }
         catch (e) { if (confirm(e.message + "\n\nEnable anyway? The game will skip what cannot load.")) await act(() => api(`/api/mods/${m.id}/enable`, { method: "POST", body: { force: true } }), "Enabled"); }
@@ -2130,24 +2367,33 @@ VIEWS.loadorder = async main => {
       h("b", {}, x.severity === "error" ? "Problem: " : x.severity === "warning" ? "Note: " : "Overlap: "), x.text));
     const link = h("input", { placeholder: "https://... link to a mod .zip" });
     const installBox = h("div", { class: "panel", style: "margin-top:12px" }, h("h3", {}, "Install a mod"),
-      h("p", { class: "sub" }, "A mod .zip from another modder (made with Export). Only content files are accepted; an older installed version is kept as a backup."),
+      h("p", { class: "sub" }, "A mod .zip from another modder (made with Export). Only content files are accepted; if it is already installed, the installed copy moves to Uninstalled mods and the new one stays enabled or off as it was."),
       dropZone("Drop a mod .zip here or click to choose", ".zip", async path => {
-        const r = await act(() => api("/api/mods/install", { method: "POST", body: { source: path } }).catch(async e => {
-          if (/already installed/.test(e.message) && confirm(e.message + "\n\nReplace it?")) return api("/api/mods/install", { method: "POST", body: { source: path, force: true } });
-          throw e; }), "Installed");
-        if (r && r.compatibility && r.compatibility.length) toast("Note: " + r.compatibility.join("; "), true);
-        draw(); }),
+        let r;
+        try {
+          r = await act(() => api("/api/mods/install", { method: "POST", body: { source: path } }).catch(async e => {
+            if (!/already installed/.test(e.message)) throw e;
+            const q = e.message.replace(/^\w+Error: /, "").replace(/; use force to replace it$/, "");
+            return confirm(q + ".\n\nReplace it? The installed copy moves to Uninstalled mods, where you can restore or delete it.")
+              ? api("/api/mods/install", { method: "POST", body: { source: path, force: true } }) : null; }));
+        } catch (e) { return; } finally { draw(); }   // whatever happened, Load order and the left list show what is installed
+        if (!r) return;
+        toast(r.unchanged ? "Already installed: nothing changed." : r.restored ? r.note : "Installed" + (r.note ? ". " + r.note : ""));
+        if (r.valid === false) toast("Forge found problems in this mod: " + r.errors.slice(0, 3).join("; "), true);
+        if (r.compatibility && r.compatibility.length) toast("Note: " + r.compatibility.join("; "), true); }),
       h("div", { class: "row", style: "grid-template-columns:1fr auto;margin-top:8px" }, link,
-        h("button", { onclick: async () => { if (!link.value) return; await act(() => api("/api/mods/install", { method: "POST", body: { source: link.value } }), "Installed"); draw(); } }, "Install from link")));
+        h("button", { onclick: async () => { if (!link.value) return; try { await act(() => api("/api/mods/install", { method: "POST", body: { source: link.value } }), "Installed"); } catch (e) { return; } finally { draw(); } } }, "Install from link")));
     // Uninstalled mods wait in the suite's trash; Restore puts one back (turned off).
     const gone = (await api("/api/uninstalled")).mods;
     const gonePanel = h("div", { class: "panel", style: "margin-top:12px" }, h("h3", {}, "Uninstalled mods"));
     if (!gone.length) gonePanel.append(h("p", { class: "sub" }, "None."));
     for (const g of gone) gonePanel.append(h("div", { class: "row", style: "grid-template-columns:1fr auto;align-items:center;padding:4px 0" },
-      h("div", {}, h("b", {}, g.name), h("small", { class: "sub" }, "  " + g.folder)),
-      h("button", { disabled: g.installed_again, title: g.installed_again ? "A mod with this id is installed now" : "Put it back (turned off)", onclick: async () => {
+      h("div", {}, h("b", {}, g.name), h("small", { class: "sub" }, g.installed_again ? `  Older copy, uninstalled ${g.uninstalled_at}` : `  uninstalled ${g.uninstalled_at}`)),
+      h("div", { style: "display:flex;gap:6px" },
+      h("button", { class: "danger", title: "Delete this mod for good (no undo)", onclick: () => deleteForGood(g.name, `/api/uninstalled/${encodeURIComponent(g.folder)}/delete`, draw) }, "Delete permanently"),
+      h("button", { disabled: g.installed_again, title: g.installed_again ? "Restore is off: a copy of this mod is installed. Delete this older copy if you don't need it." : "Put it back (turned off)", onclick: async () => {
         try { await act(() => api(`/api/uninstalled/${encodeURIComponent(g.folder)}/restore`, { method: "POST", body: {} }), "Restored " + g.name); } catch (e) { return; }
-        loadMods(); draw(); } }, "Restore")));
+        loadMods(); draw(); } }, "Restore"))));
     body.append(list, issuesPanel, installBox, offPanel, gonePanel);
   };
   await draw();

@@ -68,6 +68,38 @@ def _check_names(names: list[str]) -> list[str]:
     return bad
 
 
+def _trash_folder(mod_id: str) -> Path:
+    """A new folder name in the trash for a whole mod (Uninstalled mods); never one that exists."""
+    kept = workspace() / "trash" / f"{mod_id}-{_stamp()}"
+    n = 2
+    while kept.exists():
+        kept = kept.with_name(f"{mod_id}-{_stamp()}-{n}"); n += 1
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    return kept
+
+
+def _same_files(a: Path, b: Path) -> bool:
+    """Two mod folders with the same files (mod.json compared without what Forge adds to it, requires_engine)."""
+    def files(root: Path) -> dict:
+        out = {}
+        for p in root.rglob("*"):
+            if p.is_file():
+                rel = p.relative_to(root).as_posix()
+                data = p.read_bytes()
+                if rel == "mod.json":
+                    try:
+                        meta = json.loads(data.decode("utf-8")); meta.pop("requires_engine", None)
+                        data = json.dumps(meta, sort_keys=True).encode("utf-8")
+                    except ValueError:
+                        pass
+                out[rel] = data
+        return out
+    try:
+        return files(a) == files(b)
+    except OSError:
+        return False
+
+
 def _mod_root(folder: Path) -> Path:
     """The folder holding mod.json (the folder itself or its only mod subfolder)."""
     if (folder / "mod.json").is_file():
@@ -120,23 +152,56 @@ def install(source: str, enable: bool = False, force: bool = False) -> dict:
         target = MODS / mod_id
         replaced = None
         if target.exists():
+            if _same_files(root, target):   # the same files: nothing to do
+                return {"mod": mod_id, "version": version, "installed": str(target), "replaced": None, "unchanged": True,
+                        "note": f"{mod_id} {version} is already installed with the same files; nothing changed",
+                        "valid": None, "errors": [], "compatibility": []}
             old = read_mod(mod_id).get("version") or "1.0.0"
             if compat._parse(version) <= compat._parse(old) and not force:
                 raise ValueError(f"{mod_id} {old} is already installed (this is {version}); use force to replace it")
-            backup = workspace() / "backups" / f"{mod_id}-{old}-{_stamp()}"
-            backup.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(target), str(backup))
-            replaced = {"version": old, "backup": str(backup)}
-        shutil.copytree(root, target)
+            # the installed copy goes to Uninstalled mods (restore or delete it there); the new one takes its place, so it
+            # stays enabled or off as it was
+            kept = _trash_folder(mod_id)
+            try:   # a rename on the same drive: it moves the whole folder or nothing
+                target.rename(kept)
+            except OSError as e:
+                raise ValueError(f"{mod_id} could not be replaced (is one of its files open?); nothing changed: {e}")
+            replaced = {"version": old, "kept_as": kept.name}
+        else:
+            from . import removal
+            same = next((d for d in removal._uninstalled_dirs() if removal._uninstalled_id(d) == mod_id and _same_files(root, d)), None)
+            if same is not None:   # the same files as an uninstalled copy: bring that one back instead of a second copy
+                removal.restore_mod(same.name)
+                result = {"mod": mod_id, "version": version, "installed": str(target), "replaced": None, "restored": same.name,
+                          "note": f"{mod_id} {version} was in Uninstalled mods with the same files; it is back (turned off)",
+                          "valid": None, "errors": [], "compatibility": compat.check_enable(mod_id)["blocked"]}
+                if enable:
+                    result["enabled"] = set_enabled(mod_id, True, force)["enabled"]
+                return result
+        try:
+            shutil.copytree(root, target)
+        except Exception:
+            if replaced:   # put the installed copy back exactly as it was
+                shutil.rmtree(target, ignore_errors=True)
+                (workspace() / "trash" / replaced["kept_as"]).rename(target)
+            raise
+        from . import removal
+        older = [d.name for d in removal._uninstalled_dirs() if removal._uninstalled_id(d) == mod_id]
+        note = (f"The copy that was installed ({replaced['version']}) is now under Uninstalled mods; you can restore or delete it there."
+                if replaced else "An older copy you uninstalled earlier is still kept under Uninstalled mods; you can delete it there."
+                if older else None)
         from .mods import validate
         from . import api
         try:
             game = api._game()
         except Exception:
             game = None
-        valid = validate(game, mod_id) if game is not None else {"valid": None, "errors": []}
+        try:   # the mod is installed now; a check that crashes is reported, never an error that hides the installed mod
+            valid = validate(game, mod_id) if game is not None else {"valid": None, "errors": []}
+        except Exception as e:
+            valid = {"valid": False, "errors": [f"the mod could not be checked ({type(e).__name__}: {e}); open it to see what is wrong"]}
         check = compat.check_enable(mod_id)
-        result = {"mod": mod_id, "version": version, "installed": str(target), "replaced": replaced,
+        result = {"mod": mod_id, "version": version, "installed": str(target), "replaced": replaced, "note": note, "older_uninstalled": older,
                   "valid": valid.get("valid"), "errors": valid.get("errors", [])[:20], "compatibility": check["blocked"]}
         if enable:
             result["enabled"] = set_enabled(mod_id, True, force)["enabled"]
@@ -151,7 +216,6 @@ def uninstall(mod_id: str) -> dict:
         set_enabled(mod_id, False)
     except Exception:
         pass
-    trash = workspace() / "trash" / f"{mod_id}-{_stamp()}"
-    trash.parent.mkdir(parents=True, exist_ok=True)
+    trash = _trash_folder(mod_id)
     shutil.move(str(mod_dir(mod_id)), str(trash))
     return {"mod": mod_id, "moved_to": str(trash)}

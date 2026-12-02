@@ -56,11 +56,13 @@ def edit_card(game, mod_id: str, card: str, name: str | None = None, cost=None, 
     if rules_from or abilities is not None or keywords:
         originals = _original_cards(game)
         meta = c.get("_mod") or {}
-        base = find_card(game, str(meta.get("rules_template") or meta.get("template") or c["ResourceId"]["Id"]), originals)   # rules_template: the voice moved to another card
-        for field in RULE_FIELDS:            # start again from the template's rules, then apply the new ones
-            if field in base:
-                c[field] = copy.deepcopy(base[field])
-        c["MechanicsEntries"] = copy.deepcopy(base.get("MechanicsEntries") or [])
+        new_rules = bool(rules_from) or abilities is not None    # keywords alone keep the card's rules and its text
+        if new_rules:
+            base = find_card(game, str(meta.get("rules_template") or meta.get("template") or c["ResourceId"]["Id"]), originals)   # rules_template: the voice moved to another card
+            for field in RULE_FIELDS:        # start again from the template's rules, then apply the new ones
+                if field in base:
+                    c[field] = copy.deepcopy(base[field])
+            c["MechanicsEntries"] = copy.deepcopy(base.get("MechanicsEntries") or [])
         if rules_from:
             donor = find_card(game, rules_from, originals)
             for field in RULE_FIELDS:
@@ -75,7 +77,10 @@ def edit_card(game, mod_id: str, card: str, name: str | None = None, cost=None, 
             notes = composed["notes"]
             if text is None and composed["text"] is not None:
                 text = composed["text"]
-        meta.update({"rules_from": rules_from, "abilities": abilities, "keywords": keywords})
+        if new_rules:
+            meta.update({"rules_from": rules_from, "abilities": abilities, "keywords": keywords})
+        else:
+            meta["keywords"] = {**(meta.get("keywords") or {}), **keywords}
         c["_mod"] = meta
     if text is not None:
         c["Description"] = text
@@ -86,7 +91,9 @@ def edit_card(game, mod_id: str, card: str, name: str | None = None, cost=None, 
 
 
 def edit_deck(game, mod_id: str, deck: str, name: str | None = None, cards_spec: str | list | None = None, art_card: str | None = None,
-              description: str | None = None) -> dict:
+              description: str | None = None, combine: bool | None = None) -> dict:
+    """combine: save an older deck that lists a card twice as it is, with its stored cards combined (every save without a new
+    card list does this; the flag lets the app save when nothing else changed)."""
     from .mods import slugify
     read_mod(mod_id)
     path = mod_dir(mod_id) / "decks" / f"{slugify(deck)}.json"
@@ -99,9 +106,9 @@ def edit_deck(game, mod_id: str, deck: str, name: str | None = None, cards_spec:
     if description is not None:
         d["description"] = description
     if cards_spec:
-        from .mods import deck_entries
+        from .mods import deck_entries, merged_entries
         entries = []
-        for card, count in deck_entries(game, cards_spec, originals):
+        for card, count in merged_entries(deck_entries(game, cards_spec, originals)):
             if not collectible(card):
                 raise ValueError(f"'{card['Name']}' is a token or other non-collectible card")
             entries.append({"id": card["ResourceId"]["Id"], "name": card["Name"], "count": count})
@@ -109,6 +116,18 @@ def edit_deck(game, mod_id: str, deck: str, name: str | None = None, cards_spec:
         if problems:
             raise ValueError("Deck breaks the game's deck rules: " + "; ".join(problems))
         d["cards"] = entries
+    else:
+        # an older deck that lists a card twice: saving it combines the entries and keeps every copy
+        from .mods import mod_cards_shared, merged_deck_cards
+        combined = merged_deck_cards(d.get("cards", []))
+        if len(combined) < len(d.get("cards", [])):
+            own = {c["ResourceId"]["Id"]: c for c in mod_cards_shared(mod_id)}
+            found = [(originals.get(e["id"]) or own.get(e["id"]), e["count"]) for e in combined]
+            problems = deck_rules([(card, count) for card, count in found if card])
+            if problems:
+                raise ValueError("This deck lists a card more than once. Combined, it breaks the game's deck rules: " + "; ".join(problems)
+                                 + ". Nothing was saved: fix its card list first.")
+            d["cards"] = combined
     if art_card:
         art = find_card(game, art_card, originals)
         d["art_card"] = art["ResourceId"]["Id"]

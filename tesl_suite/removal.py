@@ -7,13 +7,14 @@ emotes, sounds, card voice lines, replacements, changed originals); this module 
 """
 from __future__ import annotations
 
+import datetime
 import json
 import re
 import shutil
 from pathlib import Path
 
 from .fsutil import trash
-from .game import workspace
+from .game import CODE_ROOT, workspace
 from .mods import MODS, ID_RE, mod_dir, read_mod, slugify
 
 _TEXT = {".json", ".txt", ".csv", ".tsv"}
@@ -158,7 +159,12 @@ def uninstalled() -> dict:
         except (OSError, ValueError):
             meta = {}
         mid = meta.get("id") or re.sub(r"-\d{8}-\d{6}$", "", d.name)
-        out.append({"folder": d.name, "id": mid, "name": meta.get("name") or mid, "installed_again": (MODS / mid).exists()})
+        try:   # when it was uninstalled: the folder's own stamp, else the time it was moved
+            when = datetime.datetime.strptime(re.search(r"(\d{8}-\d{6})", d.name[len(mid):]).group(1), "%Y%m%d-%H%M%S")
+        except (AttributeError, ValueError):
+            when = datetime.datetime.fromtimestamp(d.stat().st_mtime)
+        out.append({"folder": d.name, "id": mid, "name": meta.get("name") or mid, "installed_again": (MODS / mid).exists(),
+                    "uninstalled_at": when.strftime("%Y-%m-%d %H:%M")})
     return {"mods": out}
 
 
@@ -181,15 +187,85 @@ def restore_mod(folder: str) -> dict:
     return {"mod": mid, "restored_from": d.name}
 
 
+# ---- deleting a mod permanently (no trash, no undo) ---------------------------------------------------------------------
+def _enabled_dirs() -> list[str]:
+    from .mods import _active
+    return _active()
+
+
+def _inside(path: Path, root: Path) -> bool:
+    try:
+        path.resolve().relative_to(root.resolve())
+        return path.resolve() != root.resolve()
+    except ValueError:
+        return False
+
+
+def _uninstalled_id(d: Path) -> str:
+    try:
+        mid = json.loads((d / "mod.json").read_text(encoding="utf-8")).get("id")
+    except (OSError, ValueError):
+        mid = None
+    return mid or re.sub(r"-\d{8}-\d{6}$", "", d.name)
+
+
+def _forget(mod_id: str) -> list[str]:
+    """A mod's trash entries (from its own undo history) and the history itself, unless the same id is still installed or
+    uninstalled elsewhere."""
+    if not ID_RE.match(mod_id) or (MODS / mod_id).exists() or any(_uninstalled_id(d) == mod_id for d in _uninstalled_dirs()):
+        return []
+    trash_root, history = workspace() / "trash", workspace() / "history" / mod_id
+    removed = []
+    for step in history.rglob("*.json") if _inside(history, workspace() / "history") else []:
+        try:
+            files = json.loads(step.read_text(encoding="utf-8")).get("files") or []
+        except (OSError, ValueError):
+            continue
+        for f in files:
+            t = Path(f.get("trashed") or "")
+            if f.get("mod") == mod_id and f.get("trashed") and _inside(t, trash_root) and t.exists():
+                shutil.rmtree(t) if t.is_dir() else t.unlink()
+                removed.append(t.name)
+    if _inside(history, workspace() / "history") and history.is_dir():
+        shutil.rmtree(history)
+        removed.append("history")
+    return removed
+
+
+def delete_uninstalled(folder: str) -> dict:
+    """Delete an uninstalled mod for good: its folder in the trash, its other trash entries and its undo history."""
+    d = next((x for x in _uninstalled_dirs() if x.name == folder), None)
+    if d is None or not _inside(d, workspace() / "trash"):
+        raise ValueError(f"No uninstalled mod '{folder}'")
+    mid = _uninstalled_id(d)
+    shutil.rmtree(d)
+    return {"mod": mid, "deleted": folder, "also_removed": _forget(mid)}
+
+
+def delete_mod(mod_id: str) -> dict:
+    """Delete an installed mod that is turned off, for good (no trash, no undo). Never an enabled mod, and never a mod in
+    TESL Forge's own program folder (a checkout keeps the sample's source there)."""
+    if not ID_RE.match(mod_id) or not (MODS / mod_id / "mod.json").is_file():
+        raise ValueError(f"No mod '{mod_id}'")
+    d = MODS / mod_id
+    if not _inside(d, MODS) or _inside(d, CODE_ROOT):
+        raise ValueError(f"'{mod_id}' is in TESL Forge's own program folder; it can't be deleted here.")
+    if str(d.resolve()) in {str(Path(p).resolve()) for p in _enabled_dirs()}:
+        raise ValueError(f"'{mod_id}' is enabled; turn it off first.")
+    shutil.rmtree(d)
+    return {"mod": mod_id, "deleted": mod_id, "also_removed": _forget(mod_id)}
+
+
 # ---- one entry point for every kind (agents: MCP remove_item) -----------------------------------------------------------
 KINDS = ("card", "deck", "avatar", "avatar_emote", "extra_emote", "cardback", "board", "track", "pack", "opponent", "mode",
-         "story", "sound", "card_voice", "replacement", "change", "language")
+         "story", "sound", "card_voice", "replacement", "change", "language", "title", "set_icon",
+         "menu_entry", "menu_screen", "menu_tile")
 
 
 def remove_item(mod_id: str, kind: str, item: str, extra: dict | None = None) -> dict:
     """Remove anything a mod made. item: slug or name (sound id, asset path, language code...). extra: avatar_emote
     {emote}, extra_emote {avatar?}, card_voice {line}. Everything goes to the trash and the mod's Undo brings it back."""
-    from . import avatars, boards, cardbacks, changes, modes, music, opponents, packs, replace, sounds, stories
+    from . import avatars, boards, cardbacks, changes, modes, music, opponents, packs, replace, sounds, stories, titles
     extra = extra or {}
     calls = {
         "card": lambda: remove_card(mod_id, item),
@@ -209,6 +285,11 @@ def remove_item(mod_id: str, kind: str, item: str, extra: dict | None = None) ->
         "replacement": lambda: replace.remove(mod_id, item),
         "change": lambda: changes.remove_change(mod_id, item),
         "language": lambda: remove_language(mod_id, item),
+        "title": lambda: titles.remove_title(mod_id, item),
+        "set_icon": lambda: __import__("tesl_suite.set_icons", fromlist=["remove_set_icon"]).remove_set_icon(mod_id),
+        "menu_entry": lambda: __import__("tesl_suite.menus", fromlist=["remove_entry"]).remove_entry(mod_id, item),
+        "menu_screen": lambda: __import__("tesl_suite.menus", fromlist=["remove_screen"]).remove_screen(mod_id, item),
+        "menu_tile": lambda: __import__("tesl_suite.menus", fromlist=["remove_tile"]).remove_tile(mod_id, extra["screen"], item),
     }
     if kind not in calls:
         raise ValueError(f"kind: one of {', '.join(KINDS)}")

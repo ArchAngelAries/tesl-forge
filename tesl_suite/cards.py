@@ -5,7 +5,7 @@ import gzip
 import json
 from pathlib import Path
 
-from .game import GameInstall
+from .game import GameInstall, card_data
 
 ATTRS = ("ManaCost", "Attack", "MaxHealth")
 
@@ -15,9 +15,9 @@ _SETS: dict = {}
 
 def load_sets(game: GameInstall, path: str | None = None) -> list[dict]:
     """The original card sets (cached per file and modification time; callers copy before changing a card)."""
-    source = path or game.original_rules
-    if not source or not Path(source).is_file():
-        raise FileNotFoundError("Original card data not found (data/original-rules/card-rule-graphs.jsonl.gz).")
+    source = path or card_data(game)
+    if not Path(source).is_file():
+        raise FileNotFoundError(f"Card data not found: {source}")
     key = (str(source), Path(source).stat().st_mtime)
     if key not in _SETS:
         with gzip.open(source, "rt", encoding="utf-8") as f:

@@ -131,8 +131,15 @@ TOOLS = {
                        lambda a: __import__("tesl_suite.sounds", fromlist=["replace_sound"]).replace_sound(api._game(), a["mod"], a["sound"], list(a["files"]), float(a.get("volume") or 1.0))),
     "card_voice": (_s("Give a mod card its own voice line. Lines: Play (enters play), Attack, Death (last gasp), Hit, Success, Failure; unset lines keep the template card's voice.",
                        mod=("string", "mod id", True), card=("string", "mod card name", True), line=("string", "Play, Attack, Death, Hit, Success or Failure", True),
-                       file=("string", "path to the audio", True)),
-                    lambda a: __import__("tesl_suite.sounds", fromlist=["card_voice"]).card_voice(a["mod"], a["card"], a["line"], a["file"])),
+                       file=("string", "path to the audio", True),
+                       volume_db=("number", "dB after levelling to the game's card voices (-12..12; + louder)"), level=("boolean", "false keeps the file's own loudness")),
+                    lambda a: __import__("tesl_suite.sounds", fromlist=["card_voice"]).card_voice(a["mod"], a["card"], a["line"], a["file"],
+                        float(a.get("volume_db") or 0.0), a.get("level", True) is not False)),
+    "level_card_voices": (_s("Level a mod's attached card lines to the game's card-voice loudness (about -16 LUFS) plus volume_db; "
+                             "all lines, one card's, or one line. Old files go to the suite's trash.",
+                             mod=("string", "mod id", True), volume_db=("number", "-12..12 dB"), card=("string", "card name"), line=("string", "line")),
+                          lambda a: __import__("tesl_suite.sounds", fromlist=["level_card_voices"]).level_card_voices(a["mod"], float(a.get("volume_db") or 0.0),
+                              a.get("card"), a.get("line"))),
     "new_music_track": (_s("Add a soundtrack: an audio file (any format; converted to OGG) that plays in the chosen contexts. Contexts: moments such as MainMenuState, StoreState, StoryState, "
                             "MatchOngoing, MatchHalfHealth, EndGameWin, EndGameLose, or boards Board:Original / Board:Elsweyr / Board:<mod>/<board> (see music_contexts). "
                             "replace = instead of the game's music there; rotation = mixed with it.",
@@ -145,18 +152,20 @@ TOOLS = {
                         mod=("string", "mod id")),
                      lambda a: (lambda m: {"lanes": m.lanes(), "decks": m.decks(api._game(), a.get("mod")), "zones": m.ZONES, "rules": m.RULES, "difficulties": m.DIFFICULTIES})(
                          __import__("tesl_suite.modes", fromlist=["lanes"]))),
-    "save_mode": (_s("Create or replace a game mode (played from the offline game's F10 menu > Practice mode, then Play > Practice). "
+    "save_mode": (_s("Create or replace a game mode (in the game: Play > Solo Play > Game Modes, a tile per mode, then the game's deck picker). "
                      "lanes: [{type, size 2|4|6}] 1-2; player/opponent: {health, magicka, runes 0-5, extra_cards, deck own|random|practice|<mod deck type_name>, random_size, "
                      "cards {hand|lane1|lane2|support|deck: [card names]}}; first random|player|opponent; difficulty chosen|Novice|Adept|Expert; "
                      "rules {draw_per_turn, magicka_per_turn, damage_per_turn, heal_per_turn, random_creature_every, lane_shuffle_every, no_mulligan}; "
-                     "board: Original|IsleOfMadness|AllianceWar|Elsweyr|RealmsOfOblivion or a mod board 'mod/slug'; reward_gold.",
+                     "board: Original|IsleOfMadness|AllianceWar|Elsweyr|RealmsOfOblivion or a mod board 'mod/slug'; reward_gold; "
+                     "image: a png/jpg path for the mode's tile (cropped to the tile; omit to keep, '' to remove). A 'chosen' difficulty opens the game's difficulty panel.",
                      mod=("string", "mod id", True), name=("string", "mode name", True), description=("string", "one line"), lanes=("array", "lanes"),
                      player=("object", "the human's side"), opponent=("object", "the AI's side"), first=("string", "who starts"), difficulty=("string", "AI"),
                      opponent_name=("string", "AI name"), rules=("object", "turn rules"), board=("string", "board"), reward_gold=("integer", "gold for a win"),
-                     ai=("string", "an AI opponent '<mod>/<slug>' (its portrait, name, deck, difficulty and personality)")),
+                     ai=("string", "an AI opponent '<mod>/<slug>' (its portrait, name, deck, difficulty and personality)"),
+                     image=("string", "tile art file path")),
                   lambda a: __import__("tesl_suite.modes", fromlist=["save_mode"]).save_mode(api._game(), a["mod"], a["name"], a.get("description") or "", a.get("lanes"),
                       a.get("player"), a.get("opponent"), a.get("first") or "random", a.get("difficulty") or "chosen", a.get("opponent_name"), a.get("rules"),
-                      a.get("board"), int(a.get("reward_gold") or 0), a.get("ai"))),
+                      a.get("board"), int(a.get("reward_gold") or 0), a.get("ai"), a.get("image"))),
     "preview_cards": (_s("Draw a mod's cards with the game itself (starts TESL: Everlasting hidden; about half a minute plus a few seconds per card; "
                          "the game must be closed). Returns the picture files.", mod=("string", "mod id", True), cards=("array", "only these card names or ids")),
                       lambda a: (lambda pv: {**pv.render(api._game(), a["mod"], a.get("cards"), wait=True), "folder": str(pv.folder(a["mod"]))})(
@@ -211,12 +220,46 @@ TOOLS = {
                     lambda a: __import__("tesl_suite.search", fromlist=["search"]).search(a["query"])),
     "list_opponents": (_s("AI opponents in a mod.", mod=("string", "mod id", True)),
                        lambda a: __import__("tesl_suite.opponents", fromlist=["list_opponents"]).list_opponents(a["mod"])),
+    "list_menus": (_s("A mod's menu entries and screens (ui/menus.json), the places the engine has and the installed game modes.", mod=("string", "mod id", True)),
+                   lambda a: __import__("tesl_suite.menus", fromlist=["list_menus"]).list_menus(a["mod"])),
+    "save_menu_entry": (_s("Put a tile for the mod into a real game menu. place: play.solo (Play > Solo Play, beside Story, Practice, Arena). "
+                           "It opens one of the mod's screens (screen), the Game Modes list (action 'modes') or a game mode (action 'mode:<mod>/<slug>').",
+                           mod=("string", "mod id", True), title=("string", "tile title", True), place=("string", "play.solo"), subtitle=("string", "second line"),
+                           screen=("string", "a screen id of this mod"), action=("string", "modes | mode:<mod>/<slug>"), image=("string", "art file (square crop)"),
+                           order=("number", "position among other entries (higher = later)")),
+                        lambda a: __import__("tesl_suite.menus", fromlist=["save_entry"]).save_entry(a["mod"], a["title"], a.get("place") or "play.solo", a.get("subtitle") or "",
+                            a.get("screen") or None, a.get("action") or None, a.get("image"), int(a.get("order") or 100))),
+    "save_menu_screen": (_s("Create (or rename) a screen of tiles, drawn with the game's own tiles; add tiles with save_menu_tile.",
+                            mod=("string", "mod id", True), title=("string", "screen title", True)),
+                         lambda a: __import__("tesl_suite.menus", fromlist=["save_screen"]).save_screen(a["mod"], a["title"])),
+    "save_menu_tile": (_s("Add or replace a tile on a screen. action: screen:<id> (another screen of the mod), modes, or mode:<mod>/<slug>; "
+                          "locked: a text shown instead of opening (e.g. 'Unlocks after the first chapter').",
+                          mod=("string", "mod id", True), screen=("string", "screen id", True), title=("string", "tile title", True), action=("string", "what it opens", True),
+                          subtitle=("string", "second line"), image=("string", "art file (square crop)"), locked=("string", "locked text")),
+                       lambda a: __import__("tesl_suite.menus", fromlist=["save_tile"]).save_tile(a["mod"], a["screen"], a["title"], a["action"], a.get("subtitle") or "",
+                           a.get("image"), a.get("locked") or None)),
+    "save_title": (_s("Create or replace a player title (shown in the game's profile Titles tab, worn after the player's name). "
+                      "rarity Common|Rare|Epic|Legendary; hidden: not listed until earned; starting: every player owns it. "
+                      "Players earn the others from the mod's rewards with the entry 'title:<name>' (story choices, mode wins, packs).",
+                      mod=("string", "mod id", True), name=("string", "e.g. 'the Wanderer'", True), description=("string", "how it is earned"),
+                      rarity=("string", "Common|Rare|Epic|Legendary"), hidden=("boolean", "not listed until earned"), starting=("boolean", "owned by everyone")),
+                   lambda a: __import__("tesl_suite.titles", fromlist=["save_title"]).save_title(a["mod"], a["name"], a.get("description") or "",
+                       a.get("rarity") or "Common", bool(a.get("hidden")), bool(a.get("starting")))),
+    "save_set_icon": (_s("Set the icon of a mod's card set in the game's collection set filter (beside the original sets' icons). "
+                         "image: a picture file (cropped square, 128x128, transparency kept; flat light glyphs match the originals); "
+                         "without image, a badge is drawn from the mod's initials (or text, up to 2 characters). Without any icon the "
+                         "game shows the engine's default mod-set badge.",
+                         mod=("string", "mod id", True), image=("string", "image file path"), text=("string", "badge letters")),
+                      lambda a: (lambda m: m.save_set_icon(a["mod"], a["image"]) if a.get("image") else m.default_set_icon(a["mod"], a.get("text")))(
+                          __import__("tesl_suite.set_icons", fromlist=["save_set_icon"]))),
+    "list_titles": (_s("A mod's player titles.", mod=("string", "mod id", True)),
+                    lambda a: __import__("tesl_suite.titles", fromlist=["list_titles"]).list_titles(a["mod"])),
     "remove_item": (_s("Delete something a mod made (undoable: files go to the suite's trash; undo_mod_change brings them back). kind: card | deck | "
                        "avatar | avatar_emote (item = avatar, extra {emote}) | extra_emote (extra {avatar?}) | cardback | board | track | pack | "
                        "opponent | mode | story | sound (sound id) | card_voice (item = card, extra {line}) | replacement (asset path) | "
-                       "change (restores the original card) | language (code). For a card, card_usage first shows what still uses it.",
+                       "change (restores the original card) | language (code) | title | set_icon (item: any) | menu_entry | menu_screen | menu_tile (extra {screen}). For a card, card_usage first shows what still uses it.",
                        mod=("string", "mod id", True), kind=("string", "what to delete", True), item=("string", "slug, name, id or code", True),
-                       extra=("object", "avatar_emote {emote}, extra_emote {avatar}, card_voice {line}")),
+                       extra=("object", "avatar_emote {emote}, extra_emote {avatar}, card_voice {line}, menu_tile {screen}")),
                     lambda a: __import__("tesl_suite.removal", fromlist=["remove_item"]).remove_item(a["mod"], a["kind"], a["item"], a.get("extra"))),
     "card_usage": (_s("Where a mod's new card is still used (decks, packs, opponents, modes, stories, other cards).",
                       mod=("string", "mod id", True), card=("string", "slug, name or id", True)),
@@ -228,6 +271,10 @@ TOOLS = {
                               lambda a: __import__("tesl_suite.removal", fromlist=["uninstalled"]).uninstalled()),
     "restore_mod": (_s("Bring back an uninstalled mod (not enabled).", folder=("string", "folder from list_uninstalled_mods", True)),
                     lambda a: __import__("tesl_suite.removal", fromlist=["restore_mod"]).restore_mod(a["folder"])),
+    "delete_mod_permanently": (_s("Delete a mod for good (no undo): an uninstalled one (folder from list_uninstalled_mods) or an installed one that is turned off (mod id). Ask the user first.",
+                                  folder=("string", "uninstalled mod folder", False), mod=("string", "installed mod id (turned off)", False)),
+                               lambda a: __import__("tesl_suite.removal", fromlist=["delete_mod"]).delete_mod(a["mod"]) if a.get("mod")
+                               else __import__("tesl_suite.removal", fromlist=["delete_uninstalled"]).delete_uninstalled(a["folder"])),
     "remove_opponent": (_s("Remove an AI opponent.", mod=("string", "mod id", True), name=("string", "name or slug", True)),
                         lambda a: __import__("tesl_suite.opponents", fromlist=["remove"]).remove(a["mod"], a["name"])),
     "story_options": (_s("What a story can use: templates (DBH, CWC, IOM), installed story maps, location discs and AI portraits (as asset: paths), reward kinds, "

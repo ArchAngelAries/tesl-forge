@@ -3,7 +3,8 @@
   .venv\\Scripts\\python.exe tools/build_installer.py --out <folder> [--skip-installer]
 
 1. PyInstaller bundles TESL Forge (Python, the web app, its data, pywebview and UnityPy) into
-   <out>/forge-build/dist/TESL Forge/ with "TESL Forge.exe" (windowed, TESL Forge icon).
+   <out>/forge-build/dist/TESL Forge/ with "TESL Forge.exe" (windowed, TESL Forge icon). The build already there is
+   first copied to <out>/forge-build-<when it was built>/.
 2. Inno Setup 6 (ISCC.exe; per-user install in %LOCALAPPDATA%/Programs/Inno Setup 6 or Program Files) makes
    <out>/TESL-Forge-<version>/TESL-Forge-Setup-<version>.exe.
 Needs: pip install pyinstaller pywebview (in the .venv). Nothing is uploaded or published.
@@ -16,6 +17,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -34,6 +36,19 @@ def iscc() -> Path:
     raise SystemExit("Inno Setup 6 (ISCC.exe) not found")
 
 
+def keep_last_build(build: Path) -> None:
+    """Copy the build already in this folder aside: PyInstaller replaces it. If the copy fails, nothing is built."""
+    exe = build / "dist" / "TESL Forge" / "TESL Forge.exe"
+    if not exe.is_file():
+        return
+    kept = build.with_name(f"{build.name}-{time.strftime('%Y%m%d-%H%M%S', time.localtime(exe.stat().st_mtime))}")
+    if not kept.exists():
+        part = kept.with_name(kept.name + ".part")      # renamed only when the whole copy is done
+        shutil.copytree(build, part, dirs_exist_ok=True)
+        part.rename(kept)
+    print("last build kept:", kept)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
@@ -43,6 +58,7 @@ def main() -> int:
     v = version()
     out = Path(a.out).resolve()
     build = out / "forge-build"
+    keep_last_build(build)
     sep = os.pathsep
     args = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed", "--name", "TESL Forge",
             "--icon", str(ROOT / "tesl_suite" / "web" / "icon.ico"),

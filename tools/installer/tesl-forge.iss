@@ -1,7 +1,7 @@
 ; TESL Forge installer (Inno Setup 6). Built by tools/build_installer.py, which passes the version and folders:
 ;   ISCC /DAppVersion=x.y.z /DSourceDir=<PyInstaller app folder> /DOutDir=<output> tesl-forge.iss
 ; Installs for the current user (no administrator prompt) into %LOCALAPPDATA%\Programs\TESL Forge.
-; Mods and the workspace live in Documents\TESL Forge and are never removed by the uninstaller.
+; Mods and the workspace live in Documents\TESL Forge. The uninstaller asks whether to remove them too (No by default).
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -49,3 +49,61 @@ Filename: "{app}\TESL Forge.exe"; Description: "Open TESL Forge"; Flags: nowait 
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\_internal"
+
+[Code]
+{ At uninstall, the user chooses whether to also remove their TESL Forge data: Documents\TESL Forge (mods, settings,
+  workspace). Keeping it is the default. Only that one folder is ever deleted, named through Inno Setup's own constant
+  for the user's Documents (never a path from a file or the environment), and never if it looks like a development copy
+  or a game folder. The pointer %APPDATA%\TESL Forge\location.txt is removed only if it names that same folder. }
+var
+  RemoveData: Boolean;
+
+function DataFolder(): String;
+begin
+  Result := ExpandConstant('{userdocs}\TESL Forge');
+end;
+
+function SafeToRemove(Folder: String): Boolean;
+begin
+  Result := DirExists(Folder)
+    and not DirExists(Folder + '\tesl_suite') and not DirExists(Folder + '\.git')
+    and not DirExists(Folder + '\The Elder Scrolls Legends_Data') and not DirExists(Folder + '\BepInEx')
+    and not FileExists(Folder + '\The Elder Scrolls Legends.exe');
+end;
+
+function SameFolder(A, B: String): Boolean;
+begin
+  A := Trim(A); B := Trim(B);
+  if (Length(A) > 0) and (A[Length(A)] = '\') then A := Copy(A, 1, Length(A) - 1);
+  if (Length(B) > 0) and (B[Length(B)] = '\') then B := Copy(B, 1, Length(B) - 1);
+  Result := (A <> '') and (CompareText(A, B) = 0);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Folder, PointerFile: String;
+  Pointer: AnsiString;
+begin
+  Folder := DataFolder();
+  if CurUninstallStep = usUninstall then
+  begin
+    RemoveData := False;
+    if UninstallSilent() then Exit;          { a silent uninstall always keeps the data }
+    if not SafeToRemove(Folder) then Exit;
+    RemoveData := MsgBox('Also remove your TESL Forge mods and settings?' + #13#10#13#10 +
+      'They are kept in Documents\TESL Forge (' + Folder + ').' + #13#10#13#10 +
+      'Yes: delete that folder too, with every mod and setting in it. This can''t be undone.' + #13#10 +
+      'No: keep it (you can delete it yourself later, or use it again if you reinstall TESL Forge).',
+      mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
+  end;
+  if (CurUninstallStep = usPostUninstall) and RemoveData and SafeToRemove(Folder) then
+  begin
+    DelTree(Folder, True, True, True);
+    PointerFile := ExpandConstant('{userappdata}\TESL Forge\location.txt');
+    if LoadStringFromFile(PointerFile, Pointer) and SameFolder(Pointer, Folder) then
+    begin
+      DeleteFile(PointerFile);
+      RemoveDir(ExpandConstant('{userappdata}\TESL Forge'));   { only if it is now empty }
+    end;
+  end;
+end;

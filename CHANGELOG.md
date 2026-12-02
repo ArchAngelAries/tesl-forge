@@ -1,5 +1,74 @@
 # Changelog
 
+## 1.0.5 — original card pictures, safer keyword changes, full card editing
+
+- **Original pictures in the Windows app:** pictures from the game, such as original card art, now load without
+  game-audio support.
+- **Changing keywords keeps the rest of the card:** a card keeps its rules (its template's, borrowed from another card, or
+  its own abilities) and its text. Only the sentence of a keyword you turn on or off, such as "Ignores Guards.", is added
+  or removed. This also applies to changed original cards, the command line, and new cards that keep their template's rules.
+- **Edit opens the card builder:** a card's Edit button now reopens the full builder with its keywords, abilities and
+  their numbers, so you can change any of them later. The short dialog is still there as Details.
+- **Load order:** the Open button no longer covers Export on an enabled mod's row.
+- **Missing card data:** if TESL: Everlasting's card data isn't in the chosen game folder, Forge now says where it
+  looked and what to do: install TESL: Everlasting in that game folder, or add a game folder that has it under
+  Settings > Extra game folders.
+- **More than one game folder:** Forge now uses the game folder that has TESL: Everlasting when you have more than one.
+  A change in Settings takes effect when you press Save, without a restart.
+- **Browse for game folders:** Settings has a Browse button for Extra game folders and Extra Steam folders. Typing
+  a folder still works.
+- **Delete a mod permanently:** on Load order, uninstalled mods and installed mods that are off have "Delete
+  permanently". It asks first and can't be undone (also `tesl mod delete` and the agent tools).
+- **Unsaved changes:** the banner names the page and the fields that would change, and Restore takes you to them.
+  Unsaved changes for a page or mod that no longer exists are dropped.
+- **The mods list on the left** now updates right away when you install, enable, turn off or delete a mod on Load
+  order.
+- **Installing a mod that's already there** no longer leaves two copies. The same files: nothing changes. A different
+  copy replaces the installed one, which stays enabled or off as it was; the old copy goes to Uninstalled mods, where you
+  can restore or delete it. The same files as an uninstalled copy bring that copy back.
+- **A mod Forge can't fully check** is installed and shown in the mods list with a note about its problems. Before, the
+  install reported an error although the mod had been installed, and the list didn't show it until a restart.
+- **Uninstalled mods** shows when each copy was uninstalled and labels an older copy of a mod that is installed again;
+  installing a mod tells you when such an older copy is still kept there.
+- **Uninstalling TESL Forge** now asks whether to also remove your mods and settings (Documents\TESL Forge). No, which
+  keeps them, is the default.
+- **The welcome tour shows only once:** the app now keeps the same local address between launches, so the tour, your
+  theme and your text size are remembered.
+
+## 1.0.4 — your mod in the game's own menus, better card building
+
+Needs TESL: Everlasting 1.0.8 for the new in-game pieces (game modes in the menu, menus, titles, set icons). Older
+versions ignore those parts and still load the rest of the mod.
+
+- **Game modes in the game's own menu:** Play > Solo Play > Game Modes lists every installed mode as a tile, with its
+  name, the first part of its description and optional square tile art. The game's own deck picker follows. A mode whose
+  AI difficulty is "chosen" asks for the difficulty first. On older versions, modes stay in F10 > Practice mode.
+- **Menus (new page):** put a tile for your mod into Play > Solo Play and build your own screens of tiles. A tile opens
+  another screen, the Game Modes list or a game mode, or shows a locked text such as "Unlocks next week". Back works as
+  everywhere in the game, also from one screen to the one before. Forge refuses a tile or entry that wouldn't work in the
+  game. Also `tesl menu`, the local API and the MCP tools.
+- **Titles (new page):** titles players wear after their name, listed in the profile's Titles tab with the game's
+  rarity badges. A title can be owned from the start or earned from your mod's rewards (`title:<name>`), and can be hidden
+  until earned. Also `tesl title`.
+- **Set icons:** your cards' set shows an icon in the collection's set filter, like the original sets. Choose an image or
+  draw a badge from your mod's initials on the mod's Overview page; without one, the game shows a default badge. Also
+  `tesl set-icon`.
+- **Card voice volume:** new voice lines are matched to the loudness of the game's own card voices, so they no longer
+  play much quieter than the originals. A volume setting (−12 to +12 dB) makes them louder or quieter, and "Level
+  existing lines" fixes lines you added before. Also `tesl sounds level-card-voices`.
+- **Card building fixes:**
+  - An action's "when played" effect given to a creature now works, as a Summon effect.
+  - New keyword: Ignores Guards (as on Blood Dragon). Picking a card that has only keywords now tells you which ones,
+    instead of just "no abilities".
+  - Stat changes are labelled Power change, Health change and Times applied. The card text follows them, including
+    negative numbers (+2/+0, -1/+0).
+  - Abilities that copy, summon or shuffle a card can pick your mod's own cards, and the card text names the card you
+    picked.
+  - Generated card text matches the original cards: keywords the game already shows on the card (Guard, Charge, Lethal
+    and the like) are no longer repeated in the text.
+- **Finding the game:** Steam libraries are searched before extra game folders, and a TESL: Everlasting development
+  copy is found through its own pointer file.
+
 ## 1.0.3 — delete anything you make
 
 - **Delete what you create:** new cards and decks have a Delete button (a card warns you first if a deck, pack,

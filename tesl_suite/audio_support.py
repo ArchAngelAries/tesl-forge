@@ -10,9 +10,13 @@ Credit: audio decoding uses FMOD Studio by Firelight Technologies Pty Ltd (throu
 from __future__ import annotations
 
 import hashlib
+import importlib
+import importlib.util
 import io
 import json
 import os
+import sys
+import types
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -47,6 +51,30 @@ def apply() -> bool:
         os.environ["PYFMODEX_DLL_PATH"] = str(dll())
         return True
     return _bundled() is not None
+
+
+def unitypy():
+    """UnityPy, without loading FMOD. Its export package imports fmod_toolkit for every kind of asset, and that loads
+    fmod.dll at once, so without it even pictures fail. A stand-in takes fmod_toolkit's place, and only decoding a sound
+    loads the real one."""
+    if "fmod_toolkit" not in sys.modules:
+        stand_in = types.ModuleType("fmod_toolkit")
+        stand_in.__spec__ = importlib.util.find_spec("fmod_toolkit")   # so _bundled() still finds it
+
+        def raw_to_wav(*args, **kwargs):
+            apply()
+            if sys.modules.get("fmod_toolkit") is stand_in:
+                del sys.modules["fmod_toolkit"]
+            try:
+                return importlib.import_module("fmod_toolkit").raw_to_wav(*args, **kwargs)
+            except (ImportError, OSError, RuntimeError) as e:
+                sys.modules.setdefault("fmod_toolkit", stand_in)
+                raise RuntimeError(f"Decoding the game's own sounds needs game-audio support (FMOD). Get it once from the Sounds page. ({e})") from e
+
+        stand_in.raw_to_wav = raw_to_wav
+        sys.modules["fmod_toolkit"] = stand_in
+    import UnityPy
+    return UnityPy
 
 
 def status() -> dict:

@@ -49,7 +49,8 @@ def resolve(game: GameInstall, asset: str | None = None, card: str | None = None
 
 def original_info(game: GameInstall, entry: dict) -> dict:
     """Size of the original texture, plus its sprite's rectangle, pixels-per-unit, pivot and border if it has one."""
-    import UnityPy
+    from .audio_support import unitypy
+    UnityPy = unitypy()
     env = UnityPy.load(str(Path(game.streaming_assets) / entry["bundle"]))
     key = entry["path"].lower()
     info = {}

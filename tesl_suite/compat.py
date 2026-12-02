@@ -22,13 +22,28 @@ from pathlib import Path
 
 from .mods import DEPLOY, _active, all_mod_ids, mod_dir, mod_cards, read_mod
 
-ENGINE_LEVEL = 57          # OfflineCompat.ApiLevel of the engine this suite was made with
+ENGINE_LEVEL = 58          # OfflineCompat.ApiLevel of the engine this suite was made with
 # The engine checkpoint that added each kind of mod content (a mod needs the highest one it uses).
 FEATURE_LEVELS = {"cards": 29, "decks": 29, "image replacements": 31, "avatars": 32, "emotes": 33, "card backs": 35,
                   "boards": 41, "board edits": 45, "music": 42, "sounds": 43, "card voices": 43, "game modes": 46,
-                  "stories": 48, "master difficulty": 49, "AI opponents": 53, "card packs": 54, "changed cards": 57}   # "arena opt-out": no level (older engines just ignore it)
-LOCAL = {"image replacements", "music", "sounds", "boards", "board edits"}
-COSMETIC = {"avatars", "card backs", "emotes", "card voices"}
+                  "stories": 48, "master difficulty": 49, "AI opponents": 53, "card packs": 54, "changed cards": 57}
+# No level (older engines just ignore the files and load the rest of the mod): "arena opt-out", and the native UI kit
+# (head decision 2026-11-29): menus, titles and set icons. Forge says so in a non-blocking note instead.
+NATIVE_UI_ENGINE = "1.0.8"   # the first TESL: Everlasting with the native UI kit (host feature everlasting.ui)
+NEWER_ENGINE_NOTES = {
+    "menus": "Menus need TESL: Everlasting " + NATIVE_UI_ENGINE + " or later; older versions ignore them (the rest of the mod still loads).",
+    "titles": "Titles need TESL: Everlasting " + NATIVE_UI_ENGINE + " or later; older versions ignore them (the rest of the mod still loads).",
+    "set icon": "The set icon needs TESL: Everlasting " + NATIVE_UI_ENGINE + " or later; older versions show the set without an icon.",
+    "game modes": "The Play > Solo Play > Game Modes screen needs TESL: Everlasting " + NATIVE_UI_ENGINE + " or later; older versions offer the "
+                  "modes in F10 > Practice mode, then Play > Practice.",
+}
+LOCAL = {"image replacements", "music", "sounds", "boards", "board edits", "menus"}
+COSMETIC = {"avatars", "card backs", "emotes", "card voices", "titles", "set icon"}
+
+
+def newer_engine_notes(feats: list[str]) -> list[str]:
+    """Non-blocking notes for features an older engine ignores (shown on the mod page and in validation)."""
+    return [NEWER_ENGINE_NOTES[f] for f in feats if f in NEWER_ENGINE_NOTES]
 
 
 def _json(p: Path):
@@ -59,6 +74,12 @@ def features(mod_id: str) -> list[str]:
         out.append("decks")
     if (_json(root / "mod.json") or {}).get("arena") is False:
         out.append("arena opt-out")              # older engines ignore it (the cards stay in the drafts)
+    if (_json(root / "titles" / "titles.json") or {}).get("titles"):
+        out.append("titles")                     # player titles (engine kit N2)
+    if (root / "ui" / "menus.json").is_file():
+        out.append("menus")                      # native menu entries and screens (engine host feature everlasting.ui)
+    if (root / "art" / "set-icon.png").is_file() or (_json(root / "mod.json") or {}).get("set_icon"):
+        out.append("set icon")                   # the set filter's emblem (older engines: no icon)
     if (root / "changes").is_dir() and any((root / "changes").glob("*.json")):
         out.append("changed cards")              # gameplay: offline only (not LOCAL or COSMETIC)
     if ((_json(root / "replace" / "replace.json") or {}).get("images")):

@@ -174,7 +174,8 @@ def _mod_commands(sub):
     ins = m.add_parser("install", help="install a mod from a .zip, a folder or an https link (content files only)")
     ins.add_argument("source"); ins.add_argument("--enable", action="store_true"); ins.add_argument("--force", action="store_true", help="replace the same or a newer installed version")
     ins.set_defaults(fn=_simple(lambda a: packages.install(a.source, a.enable, a.force), lambda p: print(
-        f"installed {p['mod']} {p['version']}" + (f" (replaced {p['replaced']['version']}, backup kept)" if p["replaced"] else "")
+        f"installed {p['mod']} {p['version']}" + (f" (replaced {p['replaced']['version']}; the old copy is in 'mod uninstalled')" if p["replaced"] else "")
+        + (f" ({p['note']})" if p.get("note") else "")
         + ("" if not p["compatibility"] else "; would be skipped: " + "; ".join(p["compatibility"])) + (" - enabled" if p.get("enabled") else ""))))
     un = m.add_parser("uninstall", help="remove a mod (moved to workspace/trash, recoverable)"); un.add_argument("mod_id")
     un.set_defaults(fn=_simple(lambda a: packages.uninstall(a.mod_id), lambda p: print(f"{p['mod']} moved to {p['moved_to']}")))
@@ -183,6 +184,11 @@ def _mod_commands(sub):
         lambda p: [print(f"{x['folder']:40} {x['name']}") for x in p["mods"]] or print("none")))
     rs = m.add_parser("restore", help="bring back an uninstalled mod (a folder name from 'mod uninstalled')"); rs.add_argument("folder")
     rs.set_defaults(fn=_simple(lambda a: __import__("tesl_suite.removal", fromlist=["restore_mod"]).restore_mod(a.folder), lambda p: print(f"restored {p['mod']}")))
+    dl = m.add_parser("delete", help="delete a mod for good (no undo): an uninstalled one by its folder from 'mod uninstalled', or an installed one that is off with --installed")
+    dl.add_argument("name"); dl.add_argument("--installed", action="store_true", help="NAME is an installed mod id (it must be turned off)")
+    dl.set_defaults(fn=_simple(lambda a: (__import__("tesl_suite.removal", fromlist=["delete_mod"]).delete_mod(a.name) if a.installed
+                                           else __import__("tesl_suite.removal", fromlist=["delete_uninstalled"]).delete_uninstalled(a.name)),
+                               lambda p: print(f"deleted {p['mod']} for good")))
     from . import fsutil
     for name, fn in (("undo", fsutil.undo), ("redo", fsutil.redo)):
         u = m.add_parser(name, help=f"{name} the last change to a mod (files saved by the suite; deletes come back from the trash)")
@@ -470,9 +476,58 @@ def _story_commands(sub):
     rm.set_defaults(fn=_simple(lambda a: stories.remove_story(a.mod, a.story), lambda p: print(f"{p['mod']}: removed {p['removed']}")))
 
 
+def _menu_commands(sub):
+    from . import menus
+    mn = sub.add_parser("menu", help="a mod's entries in the game's real menus and its own screens of tiles (ui/menus.json)").add_subparsers(dest="cmd", required=True)
+    mn.add_parser("places", help="where an entry can go").set_defaults(fn=_simple(lambda a: {"places": menus.PLACES}, lambda p: [print(f"{k:12} {v}") for k, v in p["places"].items()]))
+    ml = mn.add_parser("list", help="a mod's entries and screens"); ml.add_argument("--mod", required=True)
+    ml.set_defaults(fn=_simple(lambda a: menus.list_menus(a.mod), lambda p: [print(f"entry {e['id']:20} {e['place']}  {e['title']} -> " + (('screen:' + e['screen']) if e.get('screen') else e.get('action', ''))) for e in p["entries"]]
+        + [print(f"screen {s['id']:19} {s['title']}: " + ", ".join(f"{t['title']} -> {t['action']}" for t in s['tiles'])) for s in p["screens"]]))
+    me = mn.add_parser("entry", help="an entry in a game menu"); me.add_argument("--mod", required=True); me.add_argument("--title", required=True)
+    me.add_argument("--place", default="play.solo"); me.add_argument("--subtitle", default=""); me.add_argument("--screen", help="open this screen of the mod")
+    me.add_argument("--action", help="or: modes | mode:<mod>/<slug>"); me.add_argument("--image"); me.add_argument("--order", type=int, default=100); me.add_argument("--id")
+    me.add_argument("--remove", action="store_true")
+    me.set_defaults(fn=_simple(lambda a: menus.remove_entry(a.mod, a.id or a.title) if a.remove else menus.save_entry(a.mod, a.title, a.place, a.subtitle, a.screen, a.action, a.image, a.order, a.id),
+        lambda p: print(f"{p['mod']}: " + (f"removed {p['removed']}" if 'removed' in p else f"entry {p['entry']['title']} in {p['entry']['place']}"))))
+    ms = mn.add_parser("screen", help="a screen of tiles"); ms.add_argument("--mod", required=True); ms.add_argument("--title", required=True); ms.add_argument("--id")
+    ms.add_argument("--remove", action="store_true")
+    ms.set_defaults(fn=_simple(lambda a: menus.remove_screen(a.mod, a.id or a.title) if a.remove else menus.save_screen(a.mod, a.title, a.id),
+        lambda p: print(f"{p['mod']}: " + (f"removed {p['removed']}" + (f"; still opened by {', '.join(p['still_open_it'])}" if p['still_open_it'] else "") if 'removed' in p else f"screen {p['screen']['title']} ({p['action']})"))))
+    mt = mn.add_parser("tile", help="a tile on a screen"); mt.add_argument("--mod", required=True); mt.add_argument("--screen", required=True); mt.add_argument("--title", required=True)
+    mt.add_argument("--action", help="screen:<id> | modes | mode:<mod>/<slug>"); mt.add_argument("--to-screen", help="or: open this screen of the mod")
+    mt.add_argument("--subtitle", default=""); mt.add_argument("--image"); mt.add_argument("--locked", help="shown instead of opening"); mt.add_argument("--id")
+    mt.add_argument("--remove", action="store_true")
+    mt.set_defaults(fn=_simple(lambda a: menus.remove_tile(a.mod, a.screen, a.id or a.title) if a.remove else menus.save_tile(a.mod, a.screen, a.title, a.action, a.subtitle, a.image, a.locked, a.id, a.to_screen),
+        lambda p: print(f"{p['mod']}: screen {p['screen']} " + (f"removed {p['removed']}" if 'removed' in p else f"tile {p['tile']['title']} -> {p['tile']['action']}"))))
+
+
 def _mode_commands(sub):
     from . import modes
-    m = sub.add_parser("mode", help="game modes (custom matches vs the AI, from the Practice screen)").add_subparsers(dest="cmd", required=True)
+    from . import titles
+    tt = sub.add_parser("title", help="player titles (shown in the game's profile Titles tab)").add_subparsers(dest="cmd", required=True)
+    ts = tt.add_parser("save", help="create or replace a title")
+    ts.add_argument("--mod", required=True); ts.add_argument("--name", required=True, help='as shown after the player name, e.g. "the Wanderer"')
+    ts.add_argument("--description", default="", help="how it is earned (the profile shows it)"); ts.add_argument("--rarity", default="Common", choices=titles.RARITIES)
+    ts.add_argument("--hidden", action="store_true", help="not listed until earned"); ts.add_argument("--starting", action="store_true", help="every player owns it")
+    ts.add_argument("--id")
+    ts.set_defaults(fn=_simple(lambda a: titles.save_title(a.mod, a.name, a.description, a.rarity, a.hidden, a.starting, a.id),
+        lambda p: print(f"{p['mod']}: title {p['title']['name']} ({p['game_key']}); grant it with the reward entry {p['reward_entry']}")))
+    tl = tt.add_parser("list", help="a mod's titles"); tl.add_argument("--mod", required=True)
+    tl.set_defaults(fn=_simple(lambda a: titles.list_titles(a.mod), lambda p: [print(f"{x['id']:24} {x['name']}  {x.get('rarity', 'Common')}{'  starting' if x.get('starting') else ''}") for x in p["titles"]]))
+    tr = tt.add_parser("remove", help="remove a title"); tr.add_argument("--mod", required=True); tr.add_argument("--name", required=True)
+    tr.set_defaults(fn=_simple(lambda a: titles.remove_title(a.mod, a.name), lambda p: print(f"{p['mod']}: removed {p['removed']}")))
+    from . import set_icons
+    si = sub.add_parser("set-icon", help="the mod set's icon in the game's collection set filter").add_subparsers(dest="cmd", required=True)
+    show = lambda p: print(f"{p['mod']}: {p['shown']}" + (f" ({p['path']})" if p.get('path') else "") + ("" if p.get('has_cards') else "; the mod has no cards yet, so no set"))
+    sis = si.add_parser("save", help="use an image (cropped square, 128x128)"); sis.add_argument("--mod", required=True); sis.add_argument("--image", required=True)
+    sis.set_defaults(fn=_simple(lambda a: set_icons.save_set_icon(a.mod, a.image), show))
+    sid = si.add_parser("default", help="draw a badge from the mod's initials"); sid.add_argument("--mod", required=True); sid.add_argument("--text", help="up to 2 characters instead of the initials")
+    sid.set_defaults(fn=_simple(lambda a: set_icons.default_set_icon(a.mod, a.text), show))
+    sig = si.add_parser("show", help="which icon the game shows"); sig.add_argument("--mod", required=True)
+    sig.set_defaults(fn=_simple(lambda a: set_icons.set_icon_info(a.mod), show))
+    sir = si.add_parser("remove", help="back to the engine's default badge"); sir.add_argument("--mod", required=True)
+    sir.set_defaults(fn=_simple(lambda a: set_icons.remove_set_icon(a.mod), show))
+    m = sub.add_parser("mode", help="game modes (custom matches vs the AI, in Play > Solo Play > Game Modes)").add_subparsers(dest="cmd", required=True)
     ln = m.add_parser("lanes", help="lane types with their rules")
     ln.set_defaults(fn=_simple(lambda a: {"lanes": modes.lanes()}, lambda p: [print(f"{'' if x['implemented'] else '(not yet) '}{x['type']:20} {x['label']:22} {x['description'][:90]}") for x in p["lanes"]]))
     sv = m.add_parser("save", help="create or replace a mode")
@@ -486,6 +541,8 @@ def _mode_commands(sub):
     for r in modes.RULES:
         sv.add_argument("--" + r.replace("_", "-"), type=int)
     sv.add_argument("--no-mulligan", action="store_true")
+    sv.add_argument("--ai", help="an AI opponent <mod>/<slug> (its portrait, name, deck, difficulty and personality)")
+    sv.add_argument("--image", help="art for the mode's tile in Game Modes (png/jpg, cropped to the tile); \"\" removes it")
     def side(a, s):
         cards = {}
         for spec in getattr(a, f"{s}_card") or []:
@@ -500,8 +557,8 @@ def _mode_commands(sub):
             out.append({"type": t, "size": int(size or 4)})
         return out or None
     sv.set_defaults(fn=_simple(lambda a: modes.save_mode(find_install(a.game), a.mod, a.name, a.description, lanes(a), side(a, "player"), side(a, "opponent"), a.first,
-        a.difficulty, a.opponent_name, {**{r: getattr(a, r) for r in modes.RULES}, "no_mulligan": a.no_mulligan}, a.board, a.reward_gold),
-        lambda p: print(f"{p['mod']}: mode {p['mode']['name']} ({p['game_key']}); in game: F10 > Practice mode, then Play > Practice")))
+        a.difficulty, a.opponent_name, {**{r: getattr(a, r) for r in modes.RULES}, "no_mulligan": a.no_mulligan}, a.board, a.reward_gold, a.ai, a.image),
+        lambda p: print(f"{p['mod']}: mode {p['mode']['name']} ({p['game_key']}); in game: Play > Solo Play > Game Modes")))
     ls = m.add_parser("list", help="a mod's modes"); ls.add_argument("--mod", required=True)
     ls.set_defaults(fn=_simple(lambda a: modes.list_modes(a.mod), lambda p: [print(f"{x['slug']:24} {x['name']}  lanes {'/'.join(l['type'] for l in x['lanes'])}") for x in p["modes"]]))
     rm = m.add_parser("remove", help="remove a mode"); rm.add_argument("--mod", required=True); rm.add_argument("--name", required=True)
@@ -543,11 +600,17 @@ def _sound_commands(sub):
                   + [print(f"{c['card']}: " + ", ".join(f"{k} {v}" for k, v in c['lines'].items() if v)) for c in p["cards"] if any(c['lines'].values())]))
     rm = s.add_parser("restore", help="stop replacing a game sound"); rm.add_argument("--mod", required=True); rm.add_argument("--sound", required=True)
     rm.set_defaults(fn=_simple(lambda a: sounds.remove_replacement(a.mod, a.sound), lambda p: print(f"{p['mod']}: {p['removed']} restored")))
+    lvl = s.add_parser("level-card-voices", help="level a mod's card lines to the game's card-voice loudness (plus --volume dB)")
+    lvl.add_argument("--mod", required=True); lvl.add_argument("--card"); lvl.add_argument("--line"); lvl.add_argument("--volume", type=float, default=0.0)
+    lvl.set_defaults(fn=_simple(lambda a: sounds.level_card_voices(a.mod, a.volume, a.card, a.line),
+        lambda p: [print(f"{x['card']} {x['line']}: " + (f"{x['lufs_before']} -> {x['lufs']} LUFS" if x.get('levelled') else "not levelled (" + x.get('why', '') + ")")) for x in p["lines"]]))
     v = s.add_parser("card-voice", help="a mod card's own voice line")
     v.add_argument("--mod", required=True); v.add_argument("--card", required=True)
     v.add_argument("--line", required=True, help="Play, Attack, Death, Hit, Success, Failure, or Shout1/Shout2/Shout3 (a shout card's clip per shout level)"); v.add_argument("--file")
     v.add_argument("--remove", action="store_true")
-    v.set_defaults(fn=_simple(lambda a: sounds.remove_card_voice(a.mod, a.card, a.line) if a.remove else sounds.card_voice(a.mod, a.card, a.line, a.file),
+    v.add_argument("--volume", type=float, default=0.0, help="dB after levelling to the game's card voices (-12..12; + louder)")
+    v.add_argument("--no-level", action="store_true", help="keep the file's own loudness")
+    v.set_defaults(fn=_simple(lambda a: sounds.remove_card_voice(a.mod, a.card, a.line) if a.remove else sounds.card_voice(a.mod, a.card, a.line, a.file, a.volume, not a.no_level),
         lambda p: print(f"{p['mod']}: {p['card']} " + (f"{p['removed']} line removed" if 'removed' in p else f"{p['line']} line {p['file']} ({p['seconds']} s)"))))
 
 
@@ -707,6 +770,7 @@ def build_parser():
     _sound_commands(sub)
     _emote_commands(sub)
     _mode_commands(sub)
+    _menu_commands(sub)
     _story_commands(sub)
     _opponent_commands(sub)
     _playtest_commands(sub)

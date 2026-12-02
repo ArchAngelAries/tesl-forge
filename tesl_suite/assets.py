@@ -170,7 +170,8 @@ _MANIFEST_LOCK = threading.Lock()
 
 def export(game: GameInstall, entries: list[dict], out: Path, naming=None) -> list[dict]:
     """Extract the given index entries at original resolution. naming(entry) -> file stem (optional)."""
-    import UnityPy  # imported lazily: the index and listing need no Unity reader
+    from .audio_support import unitypy
+    UnityPy = unitypy()  # imported lazily: the index and listing need no Unity reader
 
     out = out.resolve()
     assert_outside_game(out, game)
