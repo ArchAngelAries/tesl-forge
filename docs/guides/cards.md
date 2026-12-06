@@ -11,7 +11,9 @@ text itself from the card data. Only the art is yours.
    - keep the template's rules;
    - **rules from** another card: its abilities and text on your card's body;
    - **build rules**: keywords (Guard, Charge, Breakthrough, Drain, Lethal, Regenerate, Ward, Rally=2, ...) plus abilities
-     copied from any cards, with their numbers and card references changed.
+     copied from any cards, with their numbers and card references changed. A card reference can be **This card**, the
+     card you're making, as Brassilisk summons a Brassilisk. An extra attack, as on Tenmar Swiftclaw, is offered as
+     "Attacks each turn".
    - **no rules** for a vanilla card.
 4. **Text**: leave it empty to use the text that matches the rules; type your own when you reword it. If a changed number
    can't be rewritten in the text safely, the result tells you to set the text yourself.

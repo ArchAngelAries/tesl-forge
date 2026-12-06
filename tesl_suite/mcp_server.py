@@ -85,7 +85,7 @@ TOOLS = {
                     cost=("integer", "magicka cost"), attack=("integer", "power"), health=("integer", "health"), rarity=("string", "Common, Rare, Epic or Legendary"),
                     text=("string", "card text (only to reword; normally the rules' own text)"), art=("string", "path to a square image"),
                     rules_from=("string", "card whose rules to copy"), no_rules=("boolean", "vanilla card"), unique=("boolean", "one copy per deck"),
-                    abilities=("array", "rule editor: [{card, ability: 'triggered:0'|'play:0'|'aura:0'|'activated:0', params: {path: value}}] (see card_abilities)"),
+                    abilities=("array", "rule editor: [{card, ability: 'triggered:0'|'play:0'|'aura:0'|'activated:0'|'attr:NumAttacksPerTurn', params: {path: value}}]; a card parameter may be 'self' (this card) (see card_abilities)"),
                     keywords=("object", "rule editor: {Guard: true, Charge: true, Rally: 1, ...}")),
                  lambda a: mods.new_card(api._game(), a["mod"], a["name"], a["template"], a.get("cost"), a.get("attack"), a.get("health"),
                                          a.get("text"), a.get("rarity"), a.get("art"), a.get("rules_from"), bool(a.get("no_rules")), a.get("unique"),

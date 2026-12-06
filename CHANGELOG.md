@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.7 — extra attacks and cards that name themselves
+
+- **Extra attacks:** taking an ability from Tenmar Swiftclaw (or borrowing its rules) now also brings its extra attack,
+  so your card can attack twice each turn. It shows as "Attacks each turn" among the abilities you can add, and you can
+  change the number. Actions, items and supports never get one.
+- **This card:** where an ability names a card, such as the creature Brassilisk summons, you can now pick **This card**:
+  the card you're making, even before it's saved. Your card then summons (or otherwise uses) a copy of itself, and its
+  text names it. Edit keeps the choice.
+- **Fewer needless checks:** when you pick **This card** and the text already names your card, Forge no longer asks you
+  to update the card text. Picking any other card still asks you to check the text.
+
 ## 1.0.6 — card pictures on a first start, clearer uninstalled mods, safer uninstall
 
 - **Card pictures on a first start:** when the Cards page loads many card pictures at once on a new data folder, every

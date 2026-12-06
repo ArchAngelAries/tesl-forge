@@ -54,6 +54,7 @@ def edit_card(game, mod_id: str, card: str, name: str | None = None, cost=None, 
         c["InvalidArenaPick"] = not (arena is True or str(arena).lower() in ("1", "true", "yes", "on"))
     notes, borrowed_text = [], False
     if rules_from or abilities is not None or keywords:
+        from . import rules
         originals = _original_cards(game)
         meta = c.get("_mod") or {}
         new_rules = bool(rules_from) or abilities is not None    # keywords alone keep the card's rules and its text
@@ -63,17 +64,18 @@ def edit_card(game, mod_id: str, card: str, name: str | None = None, cost=None, 
                 if field in base:
                     c[field] = copy.deepcopy(base[field])
             c["MechanicsEntries"] = copy.deepcopy(base.get("MechanicsEntries") or [])
+            rules.copy_rule_attrs(c, base)    # rules kept as attributes (Tenmar Swiftclaw's extra attack)
         if rules_from:
             donor = find_card(game, rules_from, originals)
             for field in RULE_FIELDS:
                 if field in donor:
                     c[field] = copy.deepcopy(donor[field])
             c["MechanicsEntries"] = copy.deepcopy(donor.get("MechanicsEntries") or [])
+            rules.copy_rule_attrs(c, donor)
             if text is None:   # the borrowed text becomes the card's; a keyword turned on in this step adds its sentence to it
                 text = c["Description"] = donor.get("Description")
                 borrowed_text = True
         if abilities is not None or keywords:
-            from . import rules
             composed = rules.compose(c, abilities, keywords, lambda ref: find_card(game, ref, originals))
             notes = composed["notes"]
             if (text is None or borrowed_text) and composed["text"] is not None:

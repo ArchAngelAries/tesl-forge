@@ -30,6 +30,11 @@ KEYWORD_SENTENCE = {"ImmuneToSilence": "Immune to Silence.", "CannotAttack": "Ca
 BOTH_LANES_AND_GUARDS = "Ignores Guards and may attack creatures in any lane."
 KEYWORD_TEXT = {"Taunt": "Guard", "Deathtouch": "Lethal"}
 ABILITY_FIELDS = {"triggered": "TriggeredEffects", "play": "ActionPlayInformation", "aura": "Auras"}
+# Rule parts the game keeps as a card attribute instead of a rule graph (Tenmar Swiftclaw's "May attack an extra time each
+# turn" is NumAttacksPerTurn 2): listed and borrowed like abilities ("attr:<attribute>", its value the one parameter), copied
+# with a card's rules and reset when the rules are replaced. {attribute: (the game's default, label, parameter label)}
+SELF = "self"   # a card parameter's value meaning the card being made or edited ("This card" in the app)
+RULE_ATTRS = {"NumAttacksPerTurn": (1, "Attacks each turn", "Attacks each turn")}
 TRIGGER_LABEL = {"Summon": "Summon", "LastGasp": "Last Gasp", "Deathrattle": "Last Gasp", "WhenCardPreparesAttack": "When it attacks",
                  "Slay": "Slay", "Pilfer": "Pilfer", "WhenCardEntersBoard": "When a creature is summoned", "WhenPlayerTurnStarts": "Start of your turn", "WhenPlayerTurnEnds": "End of your turn"}
 VALUE_LABEL = {"HealthLoss": "Damage", "HealthGain": "Healing", "NumTokens": "How many", "NumCards": "How many cards", "Value": "Amount",
@@ -76,7 +81,29 @@ def abilities_of(card: dict) -> list[dict]:
         params = []
         _walk(g, [], params)
         out.append({"id": f"activated:{i}", "kind": "activated", "trigger": None, "label": "Activate", "targeting": act.get("TargetingType"), "params": params})
+    attrs = {a.get("Name"): a.get("Value") for a in card.get("EntityAttributes") or []}
+    for name, (default, label, _) in RULE_ATTRS.items():
+        if isinstance(attrs.get(name), int) and attrs[name] > default:      # an extra attack, never "can't attack" (Double cards' 0)
+            out.append({"id": f"attr:{name}", "kind": "attr", "trigger": None, "label": label, "targeting": None,
+                        "params": _attr_params(name, attrs[name])})
     return out
+
+
+def _attr_params(name: str, value) -> list[dict]:
+    return [{"path": ["Value"], "value": value, "label": RULE_ATTRS[name][2], "type": "number"}]
+
+
+def copy_rule_attrs(card: dict, source: dict) -> None:
+    """Give `card` the rule attributes of `source` (the game's default where `source` has none). An attribute is added only
+    when `source` has more than the default: actions, items and supports don't carry NumAttacksPerTurn."""
+    have = {a.get("Name"): a.get("Value") for a in card.get("EntityAttributes") or []}
+    attrs = {a.get("Name"): a.get("Value") for a in source.get("EntityAttributes") or []}
+    for name, (default, _, _) in RULE_ATTRS.items():
+        value = attrs.get(name, default)
+        if isinstance(value, int) and value > default:
+            _set_attr(card, name, value)
+        elif isinstance(have.get(name), int) and have[name] > default:   # its own extra goes; a Double card's 0 stays
+            _set_attr(card, name, default)
 
 
 def keywords_of(card: dict) -> dict:
@@ -92,6 +119,11 @@ def _set(o, path, value):
 
 def _ability(donor: dict, ability_id: str) -> tuple[str, object]:
     kind, _, index = ability_id.partition(":")
+    if kind == "attr":
+        attrs = {a.get("Name"): a.get("Value") for a in donor.get("EntityAttributes") or []}
+        if index not in RULE_ATTRS or index not in attrs:
+            raise ValueError(f"{donor.get('Name')} has no ability {ability_id}")
+        return kind, {"Name": index, "Value": attrs[index]}
     i = int(index or 0)
     if kind in ABILITY_FIELDS:
         items = donor.get(ABILITY_FIELDS[kind]) or []
@@ -103,7 +135,7 @@ def _ability(donor: dict, ability_id: str) -> tuple[str, object]:
         if i >= len(groups):
             raise ValueError(f"{donor.get('Name')} has no ability {ability_id}")
         return kind, copy.deepcopy(groups[i])
-    raise ValueError(f"Unknown ability kind '{kind}' (triggered, play, aura, activated)")
+    raise ValueError(f"Unknown ability kind '{kind}' (triggered, play, aura, activated, attr)")
 
 
 def play_as_summon(play: dict) -> dict:
@@ -191,30 +223,38 @@ def compose(card: dict, abilities: list[dict], keywords: dict | None, find) -> d
     abilities None: the card keeps its rules and its own text; only changed keyword sentences are added or removed.
     Returns {"text": suggested card text (None: unchanged), "notes": [...]}."""
     notes, texts = [], []
+    own_id = (card.get("ResourceId") or {}).get("Id")
     attrs = {a.get("Name"): a.get("Value") for a in card.get("EntityAttributes") or []}
     before = {a for a in KEYWORD_SENTENCE if attrs.get(a)}
     if abilities is not None:
         for field in ABILITY_FIELDS.values():
             card[field] = []
         card["ActivatedAbility"] = {"TargetingType": "NoTarget", "TargetSelectors": [], "AbilityGroups": []}
+        copy_rule_attrs(card, {})      # an extra attack goes with the old rules, unless an ability below brings it
         fx, refs, first_act, first_play, mech, summons = [], [], None, None, [], 0
         for spec in abilities:
             donor = find(str(spec["card"]))
             kind, item = _ability(donor, spec["ability"])
-            params = {".".join(map(str, p["path"])): p for p in abilities_of({ABILITY_FIELDS.get(kind, "x"): [item]} if kind != "activated"
-                                                                               else {"ActivatedAbility": {"AbilityGroups": [item]}})[0]["params"]}
+            plist = (_attr_params(item["Name"], item["Value"]) if kind == "attr" else
+                     abilities_of({ABILITY_FIELDS.get(kind, "x"): [item]} if kind != "activated" else {"ActivatedAbility": {"AbilityGroups": [item]}})[0]["params"])
+            params = {".".join(map(str, p["path"])): p for p in plist}
             changes, renames = [], []
             for key, value in (spec.get("params") or {}).items():
                 if key not in params:
                     raise ValueError(f"{donor.get('Name')} {spec['ability']}: no parameter {key}")
                 p = params[key]
-                new = int(value)
+                if p["type"] == "card" and str(value).strip().lower() == SELF:
+                    new = own_id      # "This card" (FRG-30): the card's own id, also on a new card that is not saved yet
+                else:
+                    new = int(value)
                 _set(item, p["path"], new)
                 if p["type"] == "number":
                     changes.append((p["value"], new, p["label"]))
                 elif p["type"] == "card" and new != p["value"]:
                     renames.append((p["value"], new))
-            if kind == "activated":
+            if kind == "attr":
+                _set_attr(card, item["Name"], item["Value"])
+            elif kind == "activated":
                 if first_act is None:
                     first_act = donor.get("ActivatedAbility") or {}
                     card["ActivatedAbility"]["TargetingType"] = first_act.get("TargetingType", "NoTarget")
@@ -236,13 +276,14 @@ def compose(card: dict, abilities: list[dict], keywords: dict | None, find) -> d
             t = _retext(t, changes, notes, donor.get("Name") or "ability")
             for old_id, new_id in renames:   # the named card follows a changed card reference (an original or a mod card)
                 try:
-                    old_name, new_c = find(str(old_id)).get("Name"), find(str(new_id))
+                    old_name = find(str(old_id)).get("Name")
+                    new_c = card if new_id == own_id else find(str(new_id))
                 except (KeyError, ValueError):
                     old_name, new_c = None, None
                 if old_name and new_c and t.count(old_name) == 1:
                     t = t.replace(old_name, new_c.get("Name") or old_name)
                     notes.append(f"{donor.get('Name') or 'ability'}: now names {new_c.get('Name')}; check the text's numbers for that card")
-                elif new_c:
+                elif new_c and not (new_id == own_id and (card.get("Name") or "\0") in t):   # "This card" with its name already in the text: nothing to update
                     notes.append(f"{donor.get('Name') or 'ability'}: card changed to {new_c.get('Name')}; update the card text to match")
             if kind == "play" and card.get("Definition") not in (None, "Action") and t and not t.startswith("<b>"):
                 t = "<b><color=E9E0CD>Summon:</color></b> " + t

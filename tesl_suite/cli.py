@@ -232,7 +232,7 @@ def _mod_commands(sub):
     cn.add_argument("--art", help="image file (PNG/JPG); centre-cropped to a square and resized to 1024x1024")
     cn.add_argument("--rules-from", help="copy the rules (and text) of this card instead of the template's")
     cn.add_argument("--no-rules", action="store_true"); cn.add_argument("--unique", action="store_true", default=None)
-    cn.add_argument("--abilities", help='rule editor: JSON list [{"card": "Fireball", "ability": "play:0", "params": {"<path>": 3}}] (see: tesl card abilities)')
+    cn.add_argument("--abilities", help='rule editor: JSON list [{"card": "Fireball", "ability": "play:0", "params": {"<path>": 3}}]; a card parameter may be "self" (this card) (see: tesl card abilities)')
     cn.add_argument("--keywords", help="rule editor: e.g. 'Guard,Charge,Rally=2'")
     cn.set_defaults(fn=_simple(lambda a: mods.new_card(find_install(a.game), a.mod, a.name, a.template, a.cost, a.attack, a.health,
                                                         a.text, a.rarity, a.art, a.rules_from, a.no_rules, a.unique,

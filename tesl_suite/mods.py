@@ -255,6 +255,8 @@ def new_card(game: GameInstall, mod_id: str, name: str, template: str, cost=None
             if field in donor:
                 card[field] = copy.deepcopy(donor[field])
         card["MechanicsEntries"] = copy.deepcopy(donor.get("MechanicsEntries") or [])   # tooltips follow the rules, not the template
+        from .rules import copy_rule_attrs
+        copy_rule_attrs(card, donor)   # rules kept as attributes (Tenmar Swiftclaw's extra attack)
         if text is None:   # the borrowed text becomes the card's; a keyword turned on with it adds its sentence to it
             text = card["Description"] = donor.get("Description")
             borrowed_text = True
@@ -263,6 +265,8 @@ def new_card(game: GameInstall, mod_id: str, name: str, template: str, cost=None
         for field in ("TriggeredEffects", "Auras", "ActionPlayInformation"):
             card[field] = []
         card["ActivatedAbility"] = {"TargetingType": "NoTarget", "TargetSelectors": [], "AbilityGroups": []}
+        from .rules import copy_rule_attrs
+        copy_rule_attrs(card, {})
         card["Description"] = ""      # no ability text for a keyword's sentence to keep
     composed = None
     if abilities is not None or keywords:

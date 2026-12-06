@@ -1767,6 +1767,98 @@ class BorrowAndKeywordTogether(unittest.TestCase):
             self.assertEqual(KeywordChanges._card(mid, "Later")["Description"], "My own words.", "written text always wins")
 
 
+class BorrowedExtraAttack(unittest.TestCase):
+    """FRG-28 (Nexus report on Forge 1.0.6): Tenmar Swiftclaw's "May attack an extra time each turn" is a card attribute
+    (NumAttacksPerTurn 2), not a rule graph; a card that borrows Swiftclaw's effect got its Pilfer +1/+1 but not the extra
+    attack. It is listed and borrowed like an ability, comes with "rules from", and goes when the rules are replaced."""
+    DONOR = "Tenmar Swiftclaw"
+
+    @staticmethod
+    def _attacks(mid, name):
+        c = KeywordChanges._card(mid, name)
+        return {a["Name"]: a["Value"] for a in c["EntityAttributes"]}.get("NumAttacksPerTurn")
+
+    @needs_game
+    def test_extra_attack_is_listed_and_borrowed(self):
+        from tesl_suite import edits, rules
+        ids = [a["id"] for a in rules.abilities_of(mods.find_card(GAME, self.DONOR))]
+        self.assertIn("attr:NumAttacksPerTurn", ids)
+        everything = [{"card": self.DONOR, "ability": i} for i in ids]       # the app's "add all abilities of a card"
+        with TempMod(copy=False) as mid:
+            mods.new_card(GAME, mid, "Borrower", "Fiery Imp", abilities=everything)
+            self.assertEqual(self._attacks(mid, "Borrower"), 2)
+            mods.new_card(GAME, mid, "Three", "Fiery Imp", abilities=[{"card": self.DONOR, "ability": "attr:NumAttacksPerTurn",
+                                                                      "params": {"Value": 3}}])
+            self.assertEqual(self._attacks(mid, "Three"), 3)
+            mods.new_card(GAME, mid, "Ruled", "Fiery Imp", rules_from=self.DONOR)
+            self.assertEqual(self._attacks(mid, "Ruled"), 2, "rules from Swiftclaw")
+            slug = mods.new_card(GAME, mid, "Later", "Fiery Imp")["card"]["slug"]
+            edits.edit(GAME, mid, "card", slug, {"abilities": everything})
+            self.assertEqual(self._attacks(mid, "Later"), 2, "Edit, borrowing")
+            edits.edit(GAME, mid, "card", slug, {"abilities": [{"card": self.DONOR, "ability": "triggered:0"}]})
+            self.assertEqual(self._attacks(mid, "Later"), 1, "replaced rules drop the extra attack")
+            edits.edit(GAME, mid, "card", slug, {"rules_from": self.DONOR})
+            self.assertEqual(self._attacks(mid, "Later"), 2, "Edit, rules from Swiftclaw")
+            edits.edit(GAME, mid, "card", slug, {"rules_from": "Fiery Imp"})
+            self.assertEqual(self._attacks(mid, "Later"), 1, "Edit, back to the template's rules")
+            mods.new_card(GAME, mid, "Action", "Firebolt", rules_from="Fiery Imp")
+            self.assertIsNone(self._attacks(mid, "Action"), "an action borrowing a creature's rules gets no attack count")
+            self.assertNotIn("attr:NumAttacksPerTurn", [a["id"] for a in rules.abilities_of(mods.find_card(GAME, "Fiery Imp"))])
+
+
+class CardPicksItself(unittest.TestCase):
+    """FRG-30 (Nexus comment on Forge 1.0.6): a card parameter can name the card itself ("This card", sent as "self"), also on a
+    new card that has no id until it is saved, as Brassilisk summons a Brassilisk. The server puts the card's own id in."""
+
+    @staticmethod
+    def _card_param(donor_name, ability="triggered:0"):
+        from tesl_suite import rules
+        ab = [a for a in rules.abilities_of(mods.find_card(GAME, donor_name)) if a["id"] == ability][0]
+        return ".".join(map(str, [p for p in ab["params"] if p["type"] == "card"][0]["path"]))
+
+    @staticmethod
+    def _refs(card):
+        out = []
+        def walk(o):
+            if isinstance(o, dict):
+                if isinstance(o.get("CardIdReference"), int) and o["CardIdReference"] not in (0, -1):
+                    out.append(o["CardIdReference"])
+                for v in o.values():
+                    walk(v)
+            elif isinstance(o, list):
+                for v in o:
+                    walk(v)
+        walk(card.get("TriggeredEffects"))
+        return out
+
+    @needs_game
+    def test_new_and_edited_cards_name_themselves(self):
+        from tesl_suite import edits
+        brass, alikr = self._card_param("Brassilisk"), self._card_param("Alik'r Survivalist")
+        with TempMod(copy=False) as mid:
+            r = mods.new_card(GAME, mid, "Selfie", "Fiery Imp", abilities=[{"card": "Brassilisk", "ability": "triggered:0", "params": {brass: "self"}}])
+            c = KeywordChanges._card(mid, "Selfie")
+            self.assertEqual(self._refs(c), [r["card"]["id"]], "a new card's ability names the new card")
+            self.assertIn("summon a Selfie", c["Description"])
+            self.assertEqual(c["_mod"]["abilities"][0]["params"][brass], "self", "kept as 'this card' for later edits")
+            self.assertEqual([n for n in r["card"]["notes"] if "update the card text" in n], [],
+                             "no 'update the card text' check when the text already names the new card")
+            imp = mods.find_card(GAME, "Fiery Imp")["ResourceId"]["Id"]
+            other = mods.new_card(GAME, mid, "Odd Golem", "Fiery Imp", abilities=[{"card": "Brassilisk", "ability": "triggered:0", "params": {brass: imp}}])
+            self.assertTrue([n for n in other["card"]["notes"] if "card changed to Fiery Imp" in n],
+                            "another card in place of the donor's own: the text still needs a check")
+            r2 = mods.new_card(GAME, mid, "Quartermaster", "Fiery Imp", abilities=[{"card": "Alik'r Survivalist", "ability": "triggered:0",
+                                                                                   "params": {alikr: "self"}}])
+            c2 = KeywordChanges._card(mid, "Quartermaster")
+            self.assertEqual(self._refs(c2), [r2["card"]["id"]])
+            self.assertNotIn("Steel Dagger", c2["Description"], "the text names the card itself, not the donor's card")
+            self.assertIn("Quartermaster", c2["Description"])
+            slug = mods.new_card(GAME, mid, "Later", "Fiery Imp")["card"]["slug"]
+            edits.edit(GAME, mid, "card", slug, {"abilities": [{"card": "Brassilisk", "ability": "triggered:0", "params": {brass: "self"}}]})
+            later = KeywordChanges._card(mid, "Later")
+            self.assertEqual(self._refs(later), [later["ResourceId"]["Id"]], "Edit")
+
+
 class RunsOnPython310(unittest.TestCase):
     """The zip says Python 3.10 or newer: no call that only exists from Python 3.12 (Path.is_junction, os.path.isjunction)."""
 

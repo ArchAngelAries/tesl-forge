@@ -611,9 +611,12 @@ VIEWS.cards = async main => {
       const inputs = r.params.map(p => {
         if (p.type === "card") {
           const name = h("small", { class: "sub" }, " card " + p.now);
-          api(`/api/cards?collectible=0&mods=1&q=${p.now}&limit=1`).then(res => { if (res.cards[0]) name.textContent = " " + res.cards[0].name; });
+          // FRG-30 "This card": the card being made or edited (a new card has no id until it is saved; the server puts it in)
+          if (p.now === "self") name.textContent = " this card";
+          else api(`/api/cards?collectible=0&mods=1&q=${p.now}&limit=1`).then(res => { if (res.cards[0]) name.textContent = " " + res.cards[0].name; });
           return h("div", { class: "field" }, h("label", {}, p.label), h("div", { style: "display:flex;gap:6px;align-items:center" },
-            h("button", { onclick: () => modal(h("div", {}, h("h1", {}, "Pick the card"), cardPicker(c => { p.now = c.id; sel.rulesTouched = true; name.textContent = " " + c.name + (c.mod ? ` (mod: ${c.mod})` : ""); closeModal(); }, { all: true, mods: true }))) }, "Change…"), name));
+            h("button", { onclick: () => modal(h("div", {}, h("h1", {}, "Pick the card"), cardPicker(c => { p.now = c.id; sel.rulesTouched = true; name.textContent = " " + c.name + (c.mod ? ` (mod: ${c.mod})` : ""); closeModal(); }, { all: true, mods: true }))) }, "Change…"),
+            h("button", { title: "This card itself, as Brassilisk summons a Brassilisk", onclick: () => { p.now = "self"; sel.rulesTouched = true; name.textContent = " this card"; draw(); } }, "This card"), name));
         }
         const inp = h("input", { type: "number", value: p.now, style: "width:90px" });
         inp.oninput = () => {
