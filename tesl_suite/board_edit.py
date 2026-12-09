@@ -328,7 +328,10 @@ def import_model(mod_id: str, entry: dict, src: str) -> tuple[Path, str]:
         with zipfile.ZipFile(s) as z:
             for name in z.namelist():
                 target = (tmp / name).resolve()
-                if tmp.resolve() in target.parents and not name.endswith("/"):
+                if tmp.resolve() not in target.parents:
+                    shutil.rmtree(tmp, ignore_errors=True)
+                    raise ValueError(f"refused: the zip entry {name} leaves its folder; nothing was imported")
+                if not name.endswith("/"):
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes(z.read(name))
         inside = [f for f in tmp.rglob("*") if f.suffix.lower() in NATIVE_MODELS + BLENDER_MODELS]

@@ -35,6 +35,36 @@ ABILITY_FIELDS = {"triggered": "TriggeredEffects", "play": "ActionPlayInformatio
 # with a card's rules and reset when the rules are replaced. {attribute: (the game's default, label, parameter label)}
 SELF = "self"   # a card parameter's value meaning the card being made or edited ("This card" in the app)
 RULE_ATTRS = {"NumAttacksPerTurn": (1, "Attacks each turn", "Attacks each turn")}
+# FRG-34: more rule flags the game keeps as card attributes, not graphs (Serpentine Stalker's "May move to attack creatures
+# in the other lane" is MoveToAttackOtherLane; Lydia's "guards both lanes" is GuardsBothLanes). Checked 2026-12-08 over
+# every original card. "Rules from" carries each one the source card has (and drops the card's own when the source has
+# none). A single borrowed ability carries one only when RULE_FLAG_PAIRS ties it to that ability's shape; the others are
+# rules of the whole card (Lydia has no ability to borrow), so they come only with "rules from". {attribute: default}
+# Left out: supports' uses (AbilityUsesPerTurn, TotalUsesAllowed, UnlimitedUses), board and avatar entities
+# (Indestructible, CannotCounterattack, StartingHealth, PercentDamageTaken), OblivionGateLevel and BoardSplash.
+RULE_FLAGS = {name: False for name in (
+    "MoveToAttackOtherLane", "GuardsBothLanes", "CanAttackFriendlies", "CanAttackFriendFace", "CanOnlyAttackCreatures",
+    "CanBeAttackedFromAnyLane", "Colossal", "DrainOnBothTurns", "SlayOnBothTurns", "ImmuneToLethal", "ImmuneToEnemyActionTargeting",
+    "ImmuneToEnemyKeywords", "ImmuneToCover", "ImmuneToFreeze", "ImmuneToActionDamage", "ImmuneToWounded", "ImmuneMusic",
+    "ImmuneToEnemyCliffCreatures", "ImmuneToEnemyDragons", "Betray", "HasEmpower", "Mobilize")}
+RULE_FLAGS["ExaltCost"] = 0
+
+
+def _moves_lane_to_attack(ability: dict) -> bool:
+    return ability.get("TriggerType") == "WhenCardPreparesAttack" and "CardActions+ChangeLane" in repr(ability)
+
+
+def _exalts(ability: dict) -> bool:
+    return ability.get("TriggerType") in ("PrepareExalt", "PrepareExaltWithRing", "Exalt")
+
+
+# (attribute, the borrowed ability it belongs to, an original card that has both, test). Not paired, because the ability
+# alone can't tell (the same shape exists on cards without the flag): Betray and HasEmpower (an action's play effect),
+# Mobilize (an item), SlayOnBothTurns and CanAttackFriendlies (a Slay ability), the rest (no ability at all).
+RULE_FLAG_PAIRS = [
+    ("MoveToAttackOtherLane", "When it attacks: it changes lane (ChangeLane)", "Serpentine Stalker", _moves_lane_to_attack),
+    ("ExaltCost", "an Exalt trigger (PrepareExalt, PrepareExaltWithRing, Exalt)", "Clockwork City Pilgrim", _exalts),
+]
 TRIGGER_LABEL = {"Summon": "Summon", "LastGasp": "Last Gasp", "Deathrattle": "Last Gasp", "WhenCardPreparesAttack": "When it attacks",
                  "Slay": "Slay", "Pilfer": "Pilfer", "WhenCardEntersBoard": "When a creature is summoned", "WhenPlayerTurnStarts": "Start of your turn", "WhenPlayerTurnEnds": "End of your turn"}
 VALUE_LABEL = {"HealthLoss": "Damage", "HealthGain": "Healing", "NumTokens": "How many", "NumCards": "How many cards", "Value": "Amount",
@@ -93,9 +123,11 @@ def _attr_params(name: str, value) -> list[dict]:
     return [{"path": ["Value"], "value": value, "label": RULE_ATTRS[name][2], "type": "number"}]
 
 
-def copy_rule_attrs(card: dict, source: dict) -> None:
+def copy_rule_attrs(card: dict, source: dict, flags: bool = True) -> list[str]:
     """Give `card` the rule attributes of `source` (the game's default where `source` has none). An attribute is added only
-    when `source` has more than the default: actions, items and supports don't carry NumAttacksPerTurn."""
+    when `source` has more than the default: actions, items and supports don't carry NumAttacksPerTurn.
+    flags: also carry in `source`'s rule flags (RULE_FLAGS). A flag is only ever added here, never taken away: a flag the
+    card has is its creator's choice (see drop_source_flags). Returns a note per flag added."""
     have = {a.get("Name"): a.get("Value") for a in card.get("EntityAttributes") or []}
     attrs = {a.get("Name"): a.get("Value") for a in source.get("EntityAttributes") or []}
     for name, (default, _, _) in RULE_ATTRS.items():
@@ -104,6 +136,50 @@ def copy_rule_attrs(card: dict, source: dict) -> None:
             _set_attr(card, name, value)
         elif isinstance(have.get(name), int) and have[name] > default:   # its own extra goes; a Double card's 0 stays
             _set_attr(card, name, default)
+    if not flags:
+        return []
+    return carry_flags(card, {n: v for n, v in attrs.items() if n in RULE_FLAGS},
+                       f"it comes with {source.get('Name') or 'the source card'}'s rules")
+
+
+def _flag_words(name: str, value) -> str:
+    return f"{name} {value}" if not isinstance(value, bool) else name
+
+
+def carry_flags(card: dict, values: dict, why: str) -> list[str]:
+    """Set the rule flags in `values` that differ from the game's default; one plain note for those that changed."""
+    have = {a.get("Name"): a.get("Value") for a in card.get("EntityAttributes") or []}
+    added = []
+    for name, value in values.items():
+        if name in RULE_FLAGS and value not in (None, RULE_FLAGS[name]) and have.get(name) != value:
+            _set_attr(card, name, value)
+            added.append(_flag_words(name, value))
+    return [f"Rule added: {', '.join(added)} ({why})"] if added else []
+
+
+def drop_source_flags(card: dict, old: dict | None, new: dict | None) -> list[str]:
+    """The creator changed this card's "rules from" source in this edit: the flags that came with the OLD source (it has
+    them, the card has the same value, and the new source doesn't bring them) go back to the default. A flag the old
+    source didn't have is the card's own and stays; with the old source unknown (None) nothing is taken away."""
+    if not old:
+        return []
+    have = {a.get("Name"): a.get("Value") for a in card.get("EntityAttributes") or []}
+    was = {a.get("Name"): a.get("Value") for a in old.get("EntityAttributes") or []}
+    now = {a.get("Name"): a.get("Value") for a in (new or {}).get("EntityAttributes") or []}
+    gone = []
+    for name, default in RULE_FLAGS.items():
+        if was.get(name) not in (None, default) and have.get(name) == was[name] and now.get(name) in (None, default):
+            _set_attr(card, name, default)
+            gone.append(name)
+    return ([f"Rule removed: {', '.join(gone)} (it came with {old.get('Name') or 'the old source'}'s rules, "
+             f"which this card no longer takes)"] if gone else [])
+
+
+def paired_flags(donor: dict, ability: dict) -> dict:
+    """The rule flags a borrowed triggered ability needs, with the donor's values (RULE_FLAG_PAIRS)."""
+    attrs = {a.get("Name"): a.get("Value") for a in donor.get("EntityAttributes") or []}
+    return {name: attrs[name] for name, _, _, needs in RULE_FLAG_PAIRS
+            if needs(ability) and attrs.get(name) not in (None, RULE_FLAGS[name])}
 
 
 def keywords_of(card: dict) -> dict:
@@ -136,6 +212,94 @@ def _ability(donor: dict, ability_id: str) -> tuple[str, object]:
             raise ValueError(f"{donor.get('Name')} has no ability {ability_id}")
         return kind, copy.deepcopy(groups[i])
     raise ValueError(f"Unknown ability kind '{kind}' (triggered, play, aura, activated, attr)")
+
+
+# FRG-33: an item's abilities act through the card it is equipped to ("the wielder": a selector IsEquippedWith Item Self,
+# and ItemUsesWielderAsEffectSource). On a creature or support that borrows one, "the wielder" is the card itself (the
+# selector becomes CardRoleType Self, as tested in the game with Staff of Sparks' aura). Triggers that only an item has
+# (equipped, its Last Gasp, transformed into...) and abilities naming the wielder in other ways can't be carried over safely,
+# so they are refused with a note instead of making a card that does nothing.
+ITEM_TRIGGERS_FOR_OTHERS = {"Summon", "WhenPlayerTurnEnds", "WhenPlayerTurnStartsCleanup"}
+ITEM_ONLY_MARKS = {"IsEquippedToRole": "it names the card the item is equipped to", "SharesCreatureTypeWithWielder": "it compares with the wielder's type",
+                   "'UseItemOwner': True": "it acts from the wielder's place"}
+ITEM_STAT_LINE = re.compile(r"\[if:[^,\]]*,\s*\+\[var:\d+,-?\d+\]/\+\[var:\d+,-?\d+\]\s*(?:<br>)?\s*\]|\[?\+\[var:\d+,-?\d+\]/\+\[var:\d+,-?\d+\]\]?")
+
+
+def _wielder_to_self(o) -> bool:
+    """Replace every "equipped with this item" selector by "this card"; False when another item is named."""
+    ok = True
+    if isinstance(o, dict):
+        if str(o.get("$type", "")).endswith("CardConditionals+IsEquippedWith"):
+            if o.get("Item") != "Self":
+                return False
+            check = o.get("Check", "Is")
+            o.clear()
+            o.update({"Check": check, "Role": "Self", "$type": "SPTESL.CardConditionals+CardRoleType"})
+            return True
+        for v in o.values():
+            ok = _wielder_to_self(v) and ok
+    elif isinstance(o, list):
+        for v in o:
+            ok = _wielder_to_self(v) and ok
+    return ok
+
+
+def item_ability_for_card(kind: str, ability: dict) -> tuple[dict | None, str | None]:
+    """An item's ability for a creature or support that borrows it: (the translated ability, None), or (None, why not)."""
+    trig = ability.get("TriggerType") if kind == "triggered" else None
+    if kind not in ("aura", "triggered"):
+        return None, "an item's play effect chooses what to equip"
+    if kind == "triggered" and trig not in ITEM_TRIGGERS_FOR_OTHERS:
+        return None, f"Forge can't carry an item's '{TRIGGER_LABEL.get(trig, trig)}' trigger to another kind of card"
+    text = repr(ability)
+    for mark, why in ITEM_ONLY_MARKS.items():
+        if mark in text:
+            return None, why
+    out = copy.deepcopy(ability)
+    if not _wielder_to_self(out):
+        return None, "it names another item"
+    if "ItemUsesWielderAsEffectSource" in out:
+        out["ItemUsesWielderAsEffectSource"] = False   # the card itself is the source
+    return out, None
+
+
+def item_text_for_card(text: str, name: str | None) -> str:
+    """An item's ability text for the card that borrows it: no item stat line, no raw [var:...], "the wielder" named."""
+    t = ITEM_STAT_LINE.sub("", text or "")
+    t = re.sub(r"\[var:\d+,(-?\d+)\]", r"\1", t)
+    t = re.sub(r"^(?:\s|<br>)+", "", t)
+    who = name or "this card"
+    t = re.sub(r"\b[Tt]he wielder's\b", who + "'s", t)
+    t = re.sub(r"\bThe wielder\b", who, t)
+    return re.sub(r"\bthe wielder\b", who, t)
+
+
+def adapt_item_rules(card: dict, donor: dict) -> list[str]:
+    """After "rules from" an item onto a creature or support: translate its abilities as item_ability_for_card does, or
+    refuse (ValueError) when one can't be carried over. Returns notes."""
+    if donor.get("Definition") != "Item" or card.get("Definition") in (None, "Item"):
+        return []
+    if donor.get("ActionPlayInformation"):
+        raise ValueError(f"{donor.get('Name')}: an item's play effect chooses what to equip, so its rules can't go on a "
+                         f"{str(card.get('Definition')).lower()}; take its abilities one by one instead")
+    for field, kind in (("TriggeredEffects", "triggered"), ("Auras", "aura")):
+        new = []
+        for a in card.get(field) or []:
+            b, why = item_ability_for_card(kind, a)
+            if b is None:
+                raise ValueError(f"{donor.get('Name')}: this item's rules can't go on a {str(card.get('Definition')).lower()}: {why}")
+            new.append(b)
+        card[field] = new
+    return [_item_stats_note(donor)] if _item_stats_note(donor) else []
+
+
+def _item_stats_note(donor: dict) -> str | None:
+    attrs = {a.get("Name"): a.get("Value") for a in donor.get("EntityAttributes") or []}
+    atk, hp = attrs.get("Attack") or 0, attrs.get("MaxHealth") or 0
+    if atk or hp:
+        return (f"{donor.get('Name')}: its +{atk}/+{hp} is the item's own stats, not part of the ability; "
+                f"set this card's power and health instead")
+    return None
 
 
 def play_as_summon(play: dict) -> dict:
@@ -252,6 +416,15 @@ def compose(card: dict, abilities: list[dict], keywords: dict | None, find) -> d
                     changes.append((p["value"], new, p["label"]))
                 elif p["type"] == "card" and new != p["value"]:
                     renames.append((p["value"], new))
+            from_item = donor.get("Definition") == "Item" and card.get("Definition") not in (None, "Item") and kind != "attr"
+            if from_item:   # FRG-33: "the wielder" becomes this card, or the ability is refused
+                item, why = item_ability_for_card(kind, item)
+                if item is None:
+                    raise ValueError(f"{donor.get('Name')} {spec['ability']}: can't go on a {str(card.get('Definition')).lower()} "
+                                     f"because {why}; give it to an item instead")
+                stats = _item_stats_note(donor)
+                if stats and stats not in notes:
+                    notes.append(stats)
             if kind == "attr":
                 _set_attr(card, item["Name"], item["Value"])
             elif kind == "activated":
@@ -267,12 +440,16 @@ def compose(card: dict, abilities: list[dict], keywords: dict | None, find) -> d
                 card[ABILITY_FIELDS[kind]].append(item)
                 if kind == "play" and first_play is None:
                     first_play = donor
+                if kind == "triggered":   # Serpentine Stalker's lane move needs its flag
+                    notes += carry_flags(card, paired_flags(donor, item), f"{donor.get('Name') or 'the borrowed card'}'s ability needs it")
             fx += [r for r in donor.get("CardFxRelations") or [] if r not in fx]
             refs += [r for r in donor.get("CardReferences") or [] if r not in refs]
             mech += [m for m in donor.get("MechanicsEntries") or [] if m.get("MechanicType") not in [x.get("MechanicType") for x in mech]]
             t = re.sub(r"\s+", " ", donor.get("Description") or "").strip()
             if donor.get("Name") and card.get("Name"):
                 t = t.replace(donor["Name"], card["Name"])      # "When Fiery Imp attacks" -> the new card's name
+            if from_item:
+                t = item_text_for_card(t, card.get("Name"))      # no item stat line; "the wielder" is this card
             t = _retext(t, changes, notes, donor.get("Name") or "ability")
             for old_id, new_id in renames:   # the named card follows a changed card reference (an original or a mod card)
                 try:

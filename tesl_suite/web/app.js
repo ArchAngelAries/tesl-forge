@@ -25,6 +25,7 @@ async function api(path, opts = {}) {
   const data = await res.json().catch(() => ({ error: res.statusText }));
   if (!res.ok || data.error) throw new Error(data.error || res.statusText);
   if (opts.method && opts.method !== "GET") Drafts.saved();
+  for (const line of data.left_alone || []) toast(line);   // e.g. a file the mod named outside its folder, left where it is
   return data;
 }
 

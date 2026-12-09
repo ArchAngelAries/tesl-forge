@@ -38,6 +38,9 @@ dependency is missing or the wrong version, that conflicts with an earlier mod, 
 3. Share the zip (GitHub release, community index, mod sites).
 4. Others **install** it from the zip, a folder or an `https` link (`tesl mod install <path-or-link>`); TESL Forge checks
    it (content files only, no paths outside the mod, size limits), backs up an older version and validates it.
+   A mod stays inside its own folder: a package entry or a file path in its JSON that is absolute (`C:/...`, `/...`),
+   climbs out with `..`, or a link or junction in its folder is refused at install, listed as an error by the check, and
+   stops an export, with the file and field named. Use a path inside the mod, such as `art/picture.png`.
 5. **Uninstall** moves it to the trash in the workspace.
 
 ## Before you share

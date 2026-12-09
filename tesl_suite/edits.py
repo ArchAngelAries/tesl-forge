@@ -64,20 +64,32 @@ def edit_card(game, mod_id: str, card: str, name: str | None = None, cost=None, 
                 if field in base:
                     c[field] = copy.deepcopy(base[field])
             c["MechanicsEntries"] = copy.deepcopy(base.get("MechanicsEntries") or [])
-            rules.copy_rule_attrs(c, base)    # rules kept as attributes (Tenmar Swiftclaw's extra attack)
+            rules.copy_rule_attrs(c, base, flags=False)    # rules kept as attributes (Tenmar Swiftclaw's extra attack)
+            old = None   # FRG-34: a flag goes only when the "rules from" source changes now and the old source had it
+            if meta.get("rules_from"):
+                try:
+                    old = find_card(game, str(meta["rules_from"]), originals)
+                except (KeyError, ValueError):
+                    old = None               # unknown old source: keep every flag
+            new = find_card(game, rules_from, originals) if rules_from else None
+            if old and (new or {}).get("ResourceId") != old.get("ResourceId"):
+                notes += rules.drop_source_flags(c, old, new)
         if rules_from:
             donor = find_card(game, rules_from, originals)
             for field in RULE_FIELDS:
                 if field in donor:
                     c[field] = copy.deepcopy(donor[field])
             c["MechanicsEntries"] = copy.deepcopy(donor.get("MechanicsEntries") or [])
-            rules.copy_rule_attrs(c, donor)
+            notes += rules.copy_rule_attrs(c, donor)
+            notes += rules.adapt_item_rules(c, donor)   # FRG-33: an item's rules on a creature: "the wielder" is this card
             if text is None:   # the borrowed text becomes the card's; a keyword turned on in this step adds its sentence to it
                 text = c["Description"] = donor.get("Description")
+                if donor.get("Definition") == "Item" and c.get("Definition") not in (None, "Item"):
+                    text = c["Description"] = rules.item_text_for_card(text, name or c.get("Name"))
                 borrowed_text = True
         if abilities is not None or keywords:
             composed = rules.compose(c, abilities, keywords, lambda ref: find_card(game, ref, originals))
-            notes = composed["notes"]
+            notes = notes + composed["notes"]
             if (text is None or borrowed_text) and composed["text"] is not None:
                 text = composed["text"]
         if new_rules:
@@ -183,7 +195,12 @@ def edit_cardback(mod_id: str, cardback: str, name: str | None = None, image: st
         else: entry.pop("unlock", None)
     if image:
         root = mod_dir(mod_id) / "cardbacks"
-        cardbacks.make_texture(Path(image), root / entry["image"], root / entry["store"])
+        from .fsutil import inside
+        face, store = inside(root, entry.get("image")), inside(root, entry.get("store"))
+        if face is None or store is None:   # the old paths lead outside the mod: the new picture goes inside it, under the card back's name
+            face, store = root / f"{entry['slug']}.png", root / f"{entry['slug']}-store.png"
+            entry["image"], entry["store"] = face.name, store.name
+        cardbacks.make_texture(Path(image), face, store)
     cardbacks._write(mod_id, manifest)
     return {"mod": mod_id, "cardback": entry}
 
@@ -229,7 +246,11 @@ def edit_track(mod_id: str, track: str, name: str | None = None, file: str | Non
     if volume is not None:
         entry["volume"] = max(0.0, min(1.0, float(volume)))
     if file:
-        seconds, dest = music._to_ogg(Path(file), mod_dir(mod_id) / "music" / entry["file"])
+        from .fsutil import inside
+        target = inside(mod_dir(mod_id) / "music", entry.get("file"))
+        if target is None:   # the old path leads outside the mod: the new file goes inside it, under the track's name
+            target = mod_dir(mod_id) / "music" / f"{entry['slug']}.ogg"
+        seconds, dest = music._to_ogg(Path(file), target)
         entry["file"] = dest.name
     music._write(mod_id, manifest)
     return {"mod": mod_id, "track": entry}

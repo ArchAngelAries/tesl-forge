@@ -14,6 +14,8 @@ text itself from the card data. Only the art is yours.
      copied from any cards, with their numbers and card references changed. A card reference can be **This card**, the
      card you're making, as Brassilisk summons a Brassilisk. An extra attack, as on Tenmar Swiftclaw, is offered as
      "Attacks each turn".
+     Cards made before Forge 1.0.7 by borrowing Swiftclaw's rules still attack once; to give one the second attack,
+     open it with Edit and add Swiftclaw's abilities again in the card builder, with "Attacks each turn".
    - **no rules** for a vanilla card.
 4. **Text**: leave it empty to use the text that matches the rules; type your own when you reword it. If a changed number
    can't be rewritten in the text safely, the result tells you to set the text yourself.
@@ -36,6 +38,13 @@ original sets' icons. On the mod's page, under **Set icon**, choose an image (it
 flat light emblems on a transparent background match the originals) or press **Initials badge** for a ring with the mod's
 initials. Without one, the game shows TESL: Everlasting's default mod-set badge. Command line:
 `tesl set-icon save --mod <mod> --image icon.png` or `tesl set-icon default --mod <mod>`.
+
+## Card art on the board
+A creature on the board shows more of its picture than the card in your hand. On TESL: Everlasting older than 1.0.10,
+cards made with Forge show the top row of that picture stretched there; 1.0.10 and later fit the board view by itself,
+so nothing needs doing. On an older version, `tesl card reframe --mod <mod>` counts the cards with Forge's standard
+frame, and `--apply` moves their art so the board shows no stretched row. In the hand, their art then sits a little
+lower and looks about 8% larger. `tesl card restore-frames --mod <mod>` (or Undo) puts the old frames back.
 
 ## Tips
 - Pick a template whose ability is close to what you want, then adjust numbers.

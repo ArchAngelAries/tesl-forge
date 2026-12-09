@@ -32,6 +32,10 @@ def _stamp() -> str:
 
 def export_mod(mod_id: str, out: str | None = None) -> dict:
     meta = read_mod(mod_id)
+    from .fsutil import inside, outside_paths
+    leaving = outside_paths(mod_dir(mod_id))
+    if leaving:   # never copy a file from outside the mod into a package
+        raise ValueError("refused: the mod names files outside its folder, so it was not exported: " + "; ".join(leaving[:10]))
     compat.stamp(mod_id)
     feats = compat.features(mod_id)
     info = {"format": 1, "id": mod_id, "name": meta.get("name", mod_id), "version": meta.get("version") or "1.0.0",
@@ -48,9 +52,10 @@ def export_mod(mod_id: str, out: str | None = None) -> dict:
         z.writestr("package.json", json.dumps(info, indent=1, ensure_ascii=False))
         z.writestr("README.md", details.readme(mod_id, feats, info["class"], info["requires_engine"]))
         z.writestr("CHANGELOG.md", details.changelog_md(mod_id))
-        if meta.get("preview") and (root / meta["preview"]).is_file():
-            z.write(root / meta["preview"], "preview.png")
-        for p in sorted(x for x in root.rglob("*") if x.is_file()):
+        preview = inside(root, meta.get("preview"))
+        if preview is not None and preview.is_file():
+            z.write(preview, "preview.png")
+        for p in sorted(x for x in root.rglob("*") if x.is_file() and inside(root, x.relative_to(root).as_posix()) is not None):
             z.write(p, f"{mod_id}/{p.relative_to(root).as_posix()}")
     return {"mod": mod_id, "file": str(target), "bytes": target.stat().st_size, "package": info}
 
@@ -124,6 +129,10 @@ def install(source: str, enable: bool = False, force: bool = False) -> dict:
             raise ValueError("only https links are accepted")
         path = Path(src)
         if path.is_dir():
+            from .fsutil import outside_paths
+            links = [x for x in outside_paths(path) if ": is a link" in x]
+            if links:   # copying would follow the link and bring in files from outside the folder
+                raise ValueError("refused: " + "; ".join(links[:10]))
             names = [p.relative_to(path).as_posix() for p in path.rglob("*") if p.is_file()]
             bad = _check_names(names)
             if bad:
@@ -136,14 +145,24 @@ def install(source: str, enable: bool = False, force: bool = False) -> dict:
                 if len(infos) > MAX_FILES or sum(i.file_size for i in infos) > MAX_BYTES:
                     raise ValueError("refused: the package is too large")
                 bad = _check_names([i.filename for i in infos if i.filename != "package.json"])
+                bad += [f"{i.filename}: is a link; links are not allowed in mods" for i in infos
+                        if (i.external_attr >> 16) & 0o170000 == 0o120000]
                 if bad:
                     raise ValueError("refused: " + "; ".join(bad[:10]))
                 unpacked = work / "mod"
+                for i in infos:   # each entry written only inside the unpack folder (the names were checked above too)
+                    target = (unpacked / i.filename.replace("\\", "/")).resolve()
+                    if unpacked.resolve() not in target.parents:
+                        raise ValueError(f"refused: {i.filename}: path leaves the mod folder")
                 z.extractall(unpacked)
                 (unpacked / "package.json").unlink(missing_ok=True)
         else:
             raise ValueError(f"not a mod folder or .zip: {source}")
         root = _mod_root(unpacked)
+        from .fsutil import outside_paths
+        leaving = outside_paths(root)
+        if leaving:   # a mod that names files outside its own folder is never installed
+            raise ValueError("refused: " + "; ".join(leaving[:10]))
         meta = json.loads((root / "mod.json").read_text(encoding="utf-8"))
         mod_id = meta.get("id") or ""
         if not ID_RE.match(mod_id):

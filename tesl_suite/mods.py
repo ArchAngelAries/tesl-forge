@@ -248,17 +248,20 @@ def new_card(game: GameInstall, mod_id: str, name: str, template: str, cost=None
     for attr, value in (("ManaCost", cost), ("Attack", attack), ("MaxHealth", health)):
         if value is not None:
             _set_attr(card, attr, int(value))
-    borrowed_text = False
+    borrowed_text, item_notes = False, []
     if rules_from:
         donor = find_card(game, rules_from, originals)
         for field in RULE_FIELDS:
             if field in donor:
                 card[field] = copy.deepcopy(donor[field])
         card["MechanicsEntries"] = copy.deepcopy(donor.get("MechanicsEntries") or [])   # tooltips follow the rules, not the template
-        from .rules import copy_rule_attrs
-        copy_rule_attrs(card, donor)   # rules kept as attributes (Tenmar Swiftclaw's extra attack)
+        from .rules import copy_rule_attrs, adapt_item_rules, item_text_for_card
+        flag_notes = copy_rule_attrs(card, donor)   # rules kept as attributes (Tenmar Swiftclaw's extra attack)
+        item_notes = flag_notes + adapt_item_rules(card, donor)   # FRG-33: an item's rules on a creature: "the wielder" is this card
         if text is None:   # the borrowed text becomes the card's; a keyword turned on with it adds its sentence to it
             text = card["Description"] = donor.get("Description")
+            if donor.get("Definition") == "Item" and card.get("Definition") not in (None, "Item"):
+                text = card["Description"] = item_text_for_card(text, name)
             borrowed_text = True
     if no_rules:
         card["MechanicsEntries"] = []
@@ -291,7 +294,7 @@ def new_card(game: GameInstall, mod_id: str, name: str, template: str, cost=None
     atomic_write(path, json.dumps(card, indent=1, ensure_ascii=False), encoding="utf-8")
     return {"mod": meta["id"], "card": {"id": cid, "slug": slug, "name": name, "file": str(path), "template": base.get("Name"),
             "rules_from": rules_from or base.get("Name"), "text": card["Description"],
-            "notes": composed["notes"] if composed else []}, "art": art_info}
+            "notes": item_notes + (composed["notes"] if composed else [])}, "art": art_info}
 
 
 def _deck_pieces(game: GameInstall, cards_spec, originals: dict) -> list:
@@ -469,6 +472,8 @@ def validate(game: GameInstall, mod_id: str) -> dict:
             errors.append(f"deck {p.stem}: {problem}")
         if not d.get("deck_art"):
             warnings.append(f"deck {p.stem}: no deck art crops (use a mod card with art as --art-card)")
+    from . import fsutil as _fsutil
+    errors += _fsutil.outside_paths(mod_dir(mod_id))   # a file named outside the mod, or a link out of it
     from . import replace
     from . import avatars
     rerr, rwarn = replace.check(mod_id)

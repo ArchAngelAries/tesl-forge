@@ -361,6 +361,9 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _json(self, payload, code: int = 200):
+        from . import fsutil
+        if isinstance(payload, dict) and code == 200 and fsutil.notes():   # plain lines the app shows after the action
+            payload = {**payload, "left_alone": fsutil.notes()}
         self._send(code, json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
 
     def _file(self, path: Path | None):
@@ -657,6 +660,12 @@ class Handler(BaseHTTPRequestHandler):
                 if what == "card-voice" and method == "POST":
                     b = self._payload()
                     return self._json(sounds.card_voice(mod_id, b["card"], b["line"], b["file"], float(b.get("volume_db") or 0.0), b.get("level", True) is not False))
+                if what == "board-reframe" and method == "POST":   # FRG-29: explicit per-mod action; counts only unless apply
+                    from . import framing
+                    return self._json(framing.reframe_old(mod_id, bool(self._payload().get("apply"))))
+                if what == "board-restore" and method == "POST":
+                    from . import framing
+                    return self._json(framing.restore_old_frames(mod_id))
                 if what == "card-voice-level" and method == "POST":
                     b = self._payload()
                     return self._json(sounds.level_card_voices(mod_id, float(b.get("volume_db") or 0.0), b.get("card"), b.get("line")))

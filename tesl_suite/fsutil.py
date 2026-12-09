@@ -14,6 +14,7 @@ import contextlib
 import datetime
 import json
 import os
+import re
 import shutil
 import stat
 import threading
@@ -27,6 +28,84 @@ def is_link(path) -> bool:
     except OSError:
         return False
     return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+
+# ---- paths a mod names (its JSON) ----------------------------------------------------------------------------------------
+FILE_EXTS = (".png", ".jpg", ".jpeg", ".ogg", ".wav", ".mp3", ".flac", ".m4a", ".obj", ".mtl", ".glb", ".gltf", ".bin", ".fbx",
+             ".blend", ".json", ".txt", ".md", ".tsv", ".csv")
+
+
+def leaves(rel) -> bool:
+    """A file path written in a mod that is absolute (C:/, /x, //server, C:x) or climbs out with "..": it would name a
+    file outside the mod's folder, whatever subfolder it is read from."""
+    if not isinstance(rel, str) or not rel:
+        return False
+    s = rel.replace("\\", "/")
+    parts = s.split("/")
+    return s.startswith("/") or ":" in s or ".." in parts
+
+
+_WEB = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+_DRIVE = re.compile(r"^[A-Za-z]:(?=\S)")
+
+
+def names_outside(text) -> bool:
+    """A string in a mod's JSON shaped like a file path that leaves the mod: it starts at a root (/x, //server, C:/x, C:x)
+    or has ".." as one of its folders. A web address (https://.../a.png) or a sentence such as "Note: see readme.txt" is
+    not a path, so the check and install don't count it (and no file is ever read from it: inside() refuses both)."""
+    if not isinstance(text, str) or not text or _WEB.match(text):
+        return False
+    s = text.replace("\\", "/")
+    return s.startswith("/") or bool(_DRIVE.match(s)) or ".." in s.split("/")
+
+
+def inside(root, rel) -> Path | None:
+    """root / rel when it stays inside root: not absolute, no drive, no "..", and no link on the way that leads out.
+    None otherwise, so a caller treats the file as missing and never reads, shows, moves or writes it."""
+    if not isinstance(rel, str) or not rel or leaves(rel):
+        return None
+    base = Path(root)
+    full = (base / rel).resolve()
+    top = base.resolve()
+    if full != top and top not in full.parents:
+        return None
+    return base / rel
+
+
+def outside_paths(root) -> list[str]:
+    """Every file path in a mod's JSON that leads outside the mod (absolute, a drive, "..") and every link or junction in
+    its folder, in plain words. Empty when the mod keeps to its own folder."""
+    root = Path(root)
+    out = []
+    stack = [root]
+    while stack:                                   # walk without following links or junctions
+        d = stack.pop()
+        try:
+            entries = sorted(d.iterdir())
+        except OSError:
+            continue
+        for p in entries:
+            rel = p.relative_to(root).as_posix()
+            if is_link(p):
+                out.append(f"{rel}: is a link to another place; put the file itself in the mod")
+            elif p.is_dir():
+                stack.append(p)
+            elif p.suffix.lower() == ".json":
+                try:
+                    data = json.loads(p.read_text(encoding="utf-8-sig"))
+                except (OSError, ValueError):
+                    continue
+                def walk(o, where):
+                    if isinstance(o, dict):
+                        for k, v in o.items():
+                            walk(v, f"{where}.{k}" if where else str(k))
+                    elif isinstance(o, list):
+                        for i, v in enumerate(o):
+                            walk(v, f"{where}[{i}]")
+                    elif isinstance(o, str) and o.lower().endswith(FILE_EXTS) and names_outside(o):
+                        out.append(f'{rel} {where}: "{o}" points outside the mod\'s folder; use a file inside the mod')
+                walk(data, "")
+    return out
+
 
 _local = threading.local()
 MAX_STEPS = 200          # history kept per mod
@@ -66,6 +145,19 @@ def operation(label: str):
             _save(op, "undo")
             for mod in {f["mod"] for f in op["files"]}:   # a new change clears that mod's redo steps
                 shutil.rmtree(_history_root() / mod / "redo", ignore_errors=True)
+
+
+def _note(text: str) -> None:
+    """One plain line for the person, shown after the action (app toast, CLI line, agent result)."""
+    op = getattr(_local, "op", None)
+    if op is not None and text not in op.setdefault("left_alone", []):
+        op["left_alone"].append(text)
+
+
+def notes() -> list[str]:
+    """The plain lines noted so far in the current operation."""
+    op = getattr(_local, "op", None)
+    return list(op.get("left_alone", [])) if op is not None else []
 
 
 def _record(entry: dict) -> None:
@@ -121,6 +213,15 @@ def trash(path, label: str = "") -> Path | None:
     path = Path(path)
     if not path.exists():
         return None
+    mod = _suite() / "mods" / label if label and "/" not in label and "\\" not in label and ".." not in label else None
+    if mod is not None and mod.is_dir():   # a remove in a mod moves only that mod's own files (or the mod folder itself)
+        top, full = mod.resolve(), path.resolve()
+        if full != top and top not in full.parents:   # a file the mod named elsewhere (absolute, "..", a link): leave it alone
+            _note(f"Left {full} where it is: it is outside the mod's folder, so only the mod's entry was removed.")
+            return None
+    home = _suite().resolve()
+    if home not in path.resolve().parents:   # a path a mod named (absolute, "..", a link) never moves a file outside Forge
+        raise ValueError(f"refused: {path} is outside Forge's folder; nothing was moved")
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     target = workspace() / "trash" / f"{stamp}-{label + '-' if label else ''}{path.name}"
     target.parent.mkdir(parents=True, exist_ok=True)

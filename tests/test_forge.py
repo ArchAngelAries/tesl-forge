@@ -19,11 +19,12 @@ import unittest
 import urllib.error
 import urllib.request
 import uuid
+import zipfile
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
-from tesl_suite import assets, bulk, compat, details, fsutil, mods, opponents, packs, search, settings, starters, translations
+from tesl_suite import assets, bulk, compat, details, fsutil, mods, opponents, packages, packs, search, settings, starters, translations
 from tesl_suite.game import workspace
 
 try:
@@ -1439,6 +1440,73 @@ class SmallFrames(unittest.TestCase):
         self.assertGreaterEqual(small_frames(0.0)["ListImageOffsetY"], -0.41)
 
 
+class BoardFrame(unittest.TestCase):
+    """FRG-29: a creature on the board shows a taller part of the picture than the hand (same ImageScale/Offset fields).
+    TESL: Everlasting 1.0.10 (ENG-118) keeps that part inside the picture itself, so Forge keeps the 1.0.7 frames for the
+    hand; the board-safe frame is only an opt-in (reframe_old) for older versions."""
+    def test_frames_as_in_1_0_7(self):
+        from tesl_suite import framing
+        self.assertEqual((lambda f: (f["scale"], f["x"], f["y"]))(framing.top_frame()), framing.OLD_NEW_CARD_FRAME)
+        self.assertEqual((lambda f: (f["scale"], f["x"], f["y"]))(framing.default_frame()), (1.2, -0.104, -0.151))
+        self.assertEqual(framing.fit((0.4, 0.02, 0.6, 0.25))["scale"], 1.25, "fit steps back as far as in 1.0.7")
+
+    def test_board_safe_frame_keeps_the_board_inside(self):
+        from tesl_suite import framing
+        self.assertFalse(framing.visible_inside(*framing.OLD_NEW_CARD_FRAME, 0.0, board=True), "the old frame runs past the board's top")
+        self.assertTrue(framing.visible_inside(1.0, 0.0, 0.0, 0.0, board=True), "most original cards' frame fits the board")
+        f = framing.board_safe_frame()
+        l, t, r, b = framing.board_window(f["scale"], f["x"], f["y"])
+        self.assertTrue(0.0 <= t and b <= 1.0 and 0.0 <= l and r <= 1.0, f)
+
+    @needs_game
+    def test_new_card_frame(self):
+        from tesl_suite import framing
+        with TempMod(copy=False) as mid:
+            r = mods.new_card(GAME, mid, "Board Frame Check", "Fiery Imp")
+            c = json.loads(Path(r["card"]["file"]).read_text(encoding="utf-8"))
+            self.assertEqual((c["ImageScale"], c["ImageOffsetX"], c["ImageOffsetY"]), framing.OLD_NEW_CARD_FRAME)
+
+    def test_old_frame_reported_as_before(self):
+        """`tesl card frame`'s inside_picture is the hand view, as in 1.0.7; the board is extra information."""
+        from tesl_suite import framing
+        self.assertTrue(framing.visible_inside(*framing.OLD_NEW_CARD_FRAME))
+        self.assertFalse(framing.visible_inside(*framing.OLD_NEW_CARD_FRAME, board=True))
+
+    @needs_game
+    def test_reframe_old_cards_is_explicit_counted_and_undone(self):
+        from tesl_suite import framing
+        with TempMod(copy=False) as mid:
+            names = ["Old One", "Old Two", "Own Frame"]
+            for n in names:
+                mods.new_card(GAME, mid, n, "Fiery Imp")
+            framing.set_frame(mid, "Old One", *framing.OLD_NEW_CARD_FRAME)
+            framing.set_frame(mid, "Old Two", *framing.OLD_NEW_CARD_FRAME)
+            framing.set_frame(mid, "Own Frame", 1.3, 0.0, 0.0)     # an author's own frame is never touched
+            files = {f.stem: f for f in (mods.mod_dir(mid) / "cards").glob("*.json")}
+            snap = {k: f.read_bytes() for k, f in files.items()}
+            check = framing.board_check(mid)
+            self.assertEqual((check["cards"], check["old_frame"], check["reframed"]), (3, 2, 0))
+            dry = framing.reframe_old(mid)
+            self.assertEqual((dry["old_frame_before"], dry["changed"], dry["old_frame_after"]), (2, 0, 2))
+            self.assertEqual({k: f.read_bytes() for k, f in files.items()}, snap, "counting changes nothing")
+            with fsutil.operation("reframe"):
+                r = framing.reframe_old(mid, apply=True)
+            self.assertEqual((r["old_frame_before"], r["changed"], r["old_frame_after"]), (2, 2, 0))
+            for k in ("old-one", "old-two"):
+                c = json.loads(files[k].read_text(encoding="utf-8"))
+                self.assertTrue(framing.visible_inside(c["ImageScale"], c["ImageOffsetX"], c["ImageOffsetY"], 0.0, board=True))
+                self.assertEqual(c["_mod"]["frame_before"], list(framing.OLD_NEW_CARD_FRAME))
+            self.assertEqual(files["own-frame"].read_bytes(), snap["own-frame"])
+            self.assertEqual(framing.board_check(mid)["reframed"], 2)
+            fsutil.undo(mid)
+            self.assertEqual({k: f.read_bytes() for k, f in files.items()}, snap, "one undo step puts every card back")
+            with fsutil.operation("reframe again"):
+                framing.reframe_old(mid, apply=True)
+            back = framing.restore_old_frames(mid)
+            self.assertEqual(back["restored"], 2)
+            self.assertEqual(framing.board_check(mid)["old_frame"], 2)
+
+
 
 class ChangedCards(unittest.TestCase):
     """An original card changed in place (tesl_suite.changes): a full copy that keeps the card's id, edited like a mod card."""
@@ -1806,6 +1874,112 @@ class BorrowedExtraAttack(unittest.TestCase):
             self.assertNotIn("attr:NumAttacksPerTurn", [a["id"] for a in rules.abilities_of(mods.find_card(GAME, "Fiery Imp"))])
 
 
+class BorrowedRuleFlags(unittest.TestCase):
+    """FRG-34 (Nexus report on Forge 1.0.7): Serpentine Stalker's "May move to attack creatures in the other lane" is a card
+    attribute (MoveToAttackOtherLane), not a rule graph; a card borrowing its abilities got the lane move but could not
+    target the other lane. "Rules from" now carries every rule flag of the source; a single borrowed ability carries one only
+    when the pairing below ties it to that ability."""
+    # attribute, the ability shape it belongs to, an original card that has both (and the flag's value there)
+    PAIRING = [("MoveToAttackOtherLane", "triggered WhenCardPreparesAttack with a ChangeLane action", "Serpentine Stalker", True),
+               ("ExaltCost", "triggered PrepareExalt / PrepareExaltWithRing / Exalt", "Clockwork City Pilgrim", 3)]
+    # flags no ability can carry alone (left to "rules from"), with a card that has the flag and a borrowable ability
+    NOT_PAIRED = [("CanAttackFriendlies", "Cicero the Betrayer"), ("SlayOnBothTurns", "Brotherhood Executioner")]
+
+    @staticmethod
+    def _attr(mid, name, attr):
+        c = KeywordChanges._card(mid, name)
+        return {a["Name"]: a["Value"] for a in c["EntityAttributes"]}.get(attr)
+
+    def test_the_pairing_table_is_the_code(self):
+        from tesl_suite import rules
+        self.assertEqual([(a, c) for a, _, c, _ in rules.RULE_FLAG_PAIRS], [(a, c) for a, _, c, _ in self.PAIRING])
+        self.assertTrue(set(a for a, _, _, _ in self.PAIRING) <= set(rules.RULE_FLAGS))
+
+    @needs_game
+    def test_each_paired_flag_comes_with_its_ability_only(self):
+        from tesl_suite import rules
+        for attr, _, donor_name, value in self.PAIRING:
+            donor = mods.find_card(GAME, donor_name)
+            self.assertEqual({a["Name"]: a["Value"] for a in donor["EntityAttributes"]}.get(attr), value, donor_name)
+            ids = [a["id"] for a in rules.abilities_of(donor) if a["kind"] == "triggered"]
+            needs = [i for i in ids if rules.paired_flags(donor, rules._ability(donor, i)[1])]
+            others = [i for i in ids if i not in needs]
+            self.assertTrue(needs, donor_name)
+            with TempMod(copy=False) as mid:
+                mods.new_card(GAME, mid, "With", "Fiery Imp", abilities=[{"card": donor_name, "ability": i} for i in needs])
+                self.assertEqual(self._attr(mid, "With", attr), value, f"{donor_name} {needs}")
+                if others:
+                    mods.new_card(GAME, mid, "Without", "Fiery Imp", abilities=[{"card": donor_name, "ability": i} for i in others])
+                    self.assertIn(self._attr(mid, "Without", attr), (None, rules.RULE_FLAGS[attr]), f"{donor_name} {others}")
+
+    @needs_game
+    def test_serpentine_stalker_as_reported(self):
+        # the report's case: both of Stalker's abilities, or its rules; then back to the template's rules
+        from tesl_suite import edits
+        with TempMod(copy=False) as mid:
+            mods.new_card(GAME, mid, "Both", "Fiery Imp", abilities=[{"card": "Serpentine Stalker", "ability": "triggered:0"},
+                                                                     {"card": "Serpentine Stalker", "ability": "triggered:1"}])
+            self.assertIs(self._attr(mid, "Both", "MoveToAttackOtherLane"), True)
+            slug = mods.new_card(GAME, mid, "Ruled", "Fiery Imp", rules_from="Serpentine Stalker")["card"]["slug"]
+            self.assertIs(self._attr(mid, "Ruled", "MoveToAttackOtherLane"), True)
+            edits.edit(GAME, mid, "card", slug, {"rules_from": "Fiery Imp"})
+            self.assertIs(self._attr(mid, "Ruled", "MoveToAttackOtherLane"), False, "the flag goes with the old rules")
+
+    @needs_game
+    def test_a_resave_never_takes_a_flag_away(self):
+        # head, 2026-12-08: carrying a flag in is fine; one goes only when the creator changes the "rules from" source in
+        # that edit AND the old source had it. A flag set by hand (such as ImmuneToCover or an ExaltCost) stays.
+        import json
+        from tesl_suite import edits, rules
+        with TempMod(copy=False) as mid:
+            out = mods.new_card(GAME, mid, "Own", "Fiery Imp", rules_from="Serpentine Stalker")
+            self.assertIn("Rule added: MoveToAttackOtherLane (it comes with Serpentine Stalker's rules)", out["card"]["notes"])
+            slug, path = out["card"]["slug"], Path(out["card"]["file"])
+            c = json.loads(path.read_text(encoding="utf-8"))
+            rules._set_attr(c, "ImmuneToCover", True)          # set by hand
+            rules._set_attr(c, "ExaltCost", 4)
+            path.write_text(json.dumps(c), encoding="utf-8")
+            for change in ({"name": "Own"}, {"rules_from": "Serpentine Stalker"}):   # re-saves: nothing / the same source
+                res = edits.edit(GAME, mid, "card", slug, change)
+                for attr, value in (("ImmuneToCover", True), ("ExaltCost", 4), ("MoveToAttackOtherLane", True)):
+                    self.assertEqual(self._attr(mid, "Own", attr), value, f"{change}: {attr}")
+                self.assertFalse([n for n in res["card"]["notes"] if n.startswith("Rule")], change)
+            res = edits.edit(GAME, mid, "card", slug, {"rules_from": "Fiery Imp"})   # the source changes
+            self.assertIs(self._attr(mid, "Own", "MoveToAttackOtherLane"), False, "it came with Serpentine Stalker's rules")
+            self.assertIs(self._attr(mid, "Own", "ImmuneToCover"), True, "the card's own flag stays")
+            self.assertEqual(self._attr(mid, "Own", "ExaltCost"), 4, "the card's own flag stays")
+            self.assertIn("Rule removed: MoveToAttackOtherLane (it came with Serpentine Stalker's rules, which this card "
+                          "no longer takes)", res["card"]["notes"])
+            # a borrowed ability that needs a flag says so
+            res = edits.edit(GAME, mid, "card", slug, {"abilities": [{"card": "Serpentine Stalker", "ability": "triggered:0"},
+                                                                     {"card": "Serpentine Stalker", "ability": "triggered:1"}]})
+            self.assertIn("Rule added: MoveToAttackOtherLane (Serpentine Stalker's ability needs it)", res["card"]["notes"])
+            # the old source can't be found: nothing is taken away
+            c = json.loads(path.read_text(encoding="utf-8"))
+            c["_mod"]["rules_from"] = "No Such Card Anywhere"
+            path.write_text(json.dumps(c), encoding="utf-8")
+            res = edits.edit(GAME, mid, "card", slug, {"rules_from": "Fiery Imp"})
+            self.assertIs(self._attr(mid, "Own", "MoveToAttackOtherLane"), True, "unknown old source: the flag stays")
+            self.assertFalse([n for n in res["card"]["notes"] if n.startswith("Rule removed")])
+
+    @needs_game
+    def test_rules_from_carries_every_flag_and_single_abilities_do_not(self):
+        from tesl_suite import rules
+        originals = [c for s in __import__("tesl_suite.cards", fromlist=["load_sets"]).load_sets(GAME) for c in s.get("Cards") or [] if c]
+        with TempMod(copy=False) as mid:
+            for attr, default in rules.RULE_FLAGS.items():
+                donor = next(c for c in originals if c.get("ResourceId")   # Betray, Empower: actions; Mobilize: items; Colossal: a test card
+                             and {a["Name"]: a["Value"] for a in c.get("EntityAttributes") or []}.get(attr) not in (None, default))
+                name = "R-" + attr
+                mods.new_card(GAME, mid, name, "Fiery Imp", rules_from=str(donor["ResourceId"]["Id"]))
+                self.assertNotIn(self._attr(mid, name, attr), (None, default), f"rules from {donor['Name']}: {attr}")
+            for attr, donor_name in self.NOT_PAIRED:
+                donor = mods.find_card(GAME, donor_name)
+                ids = [a["id"] for a in rules.abilities_of(donor) if a["kind"] == "triggered"]
+                mods.new_card(GAME, mid, "N-" + attr, "Fiery Imp", abilities=[{"card": donor_name, "ability": i} for i in ids])
+                self.assertIn(self._attr(mid, "N-" + attr, attr), (None, False), f"{donor_name}: {attr} is left to rules from")
+
+
 class CardPicksItself(unittest.TestCase):
     """FRG-30 (Nexus comment on Forge 1.0.6): a card parameter can name the card itself ("This card", sent as "self"), also on a
     new card that has no id until it is saved, as Brassilisk summons a Brassilisk. The server puts the card's own id in."""
@@ -1859,6 +2033,73 @@ class CardPicksItself(unittest.TestCase):
             self.assertEqual(self._refs(later), [later["ResourceId"]["Id"]], "Edit")
 
 
+class BorrowedItemAbilities(unittest.TestCase):
+    """FRG-33 (Nexus report on Forge 1.0.7): Staff of Sparks' "When the wielder attacks, it deals 1 damage to all enemy
+    creatures in this lane" given to a creature did nothing (its aura picks "the card equipped with this item"), and the
+    text showed the item's raw stat line. On a creature "the wielder" is now the card itself; what can't be translated is
+    refused with a note."""
+
+    @staticmethod
+    def _selectors(o, out):
+        if isinstance(o, dict):
+            if "$type" in o and "CardConditionals+" in str(o["$type"]):
+                out.append(o["$type"].split("+")[-1] + ":" + str(o.get("Item") or o.get("Role") or ""))
+            for v in o.values():
+                BorrowedItemAbilities._selectors(v, out)
+        elif isinstance(o, list):
+            for v in o:
+                BorrowedItemAbilities._selectors(v, out)
+        return out
+
+    def test_item_text_for_a_card(self):
+        from tesl_suite import rules
+        for text, want in (
+                ("[+[var:103490,3]/+[var:103500,0]]<br>When the wielder attacks, it deals 1 damage to all enemy creatures in this lane.",
+                 "When Sparky attacks, it deals 1 damage to all enemy creatures in this lane."),
+                ("+[var:103490,1]/+[var:103500,2]<br><b>Summon:</b> The wielder deals 1 damage.", "<b>Summon:</b> Sparky deals 1 damage."),
+                ("[if:103490>0, +[var:103490,0]/+[var:103500,0]<br>]<b>Summon:</b> Double the wielder's power.",
+                 "<b>Summon:</b> Double Sparky's power."),
+                ("[+[var:103490,3]/+[var:103500,3]]", "")):
+            got = rules.item_text_for_card(text, "Sparky")
+            self.assertEqual(got, want)
+            self.assertNotIn("[var:", got)
+
+    @needs_game
+    def test_staff_of_sparks_on_a_creature(self):
+        from tesl_suite import rules
+        with TempMod(copy=False) as mid:
+            out = mods.new_card(GAME, mid, "Sparky", "Fiery Imp", abilities=[{"card": "Staff of Sparks", "ability": "aura:0"}])
+            c = KeywordChanges._card(mid, "Sparky")
+            sel = self._selectors(c["Auras"], [])
+            self.assertNotIn("IsEquippedWith:Self", sel)
+            self.assertIn("CardRoleType:Self", sel)
+            self.assertEqual(c["Description"], "When Sparky attacks, it deals 1 damage to all enemy creatures in this lane.")
+            self.assertTrue(any("+3/+0 is the item's own stats" in n for n in out["card"]["notes"]), out["card"]["notes"])
+            # rules from the staff: the same translation
+            mods.new_card(GAME, mid, "Ruled", "Fiery Imp", rules_from="Staff of Sparks")
+            r = KeywordChanges._card(mid, "Ruled")
+            self.assertNotIn("IsEquippedWith:Self", self._selectors(r["Auras"], []))
+            self.assertNotIn("[var:", r["Description"])
+            # an item keeps the item's own rules as they are
+            mods.new_card(GAME, mid, "Rod", "Staff of Sparks", abilities=[{"card": "Staff of Sparks", "ability": "aura:0"}])
+            self.assertIn("IsEquippedWith:Self", self._selectors(KeywordChanges._card(mid, "Rod")["Auras"], []))
+
+    @needs_game
+    def test_what_cannot_be_translated_is_refused(self):
+        from tesl_suite import rules
+        donor = mods.find_card(GAME, "Covenant Masterpiece")       # When equipped: an item's own trigger
+        equipped = [a["id"] for a in rules.abilities_of(donor) if a.get("trigger") == "WhenCardIsEquipped"]
+        self.assertTrue(equipped)
+        with TempMod(copy=False) as mid:
+            with self.assertRaisesRegex(ValueError, "give it to an item instead"):
+                mods.new_card(GAME, mid, "Nope", "Fiery Imp", abilities=[{"card": "Covenant Masterpiece", "ability": equipped[0]}])
+            with self.assertRaisesRegex(ValueError, "give it to an item instead"):   # names the card the item is equipped to
+                mods.new_card(GAME, mid, "Nope2", "Fiery Imp", abilities=[{"card": "Fork of Horripilation", "ability": "aura:0"}])
+            with self.assertRaisesRegex(ValueError, "can't go on a creature"):
+                mods.new_card(GAME, mid, "Nope3", "Fiery Imp", rules_from="Covenant Masterpiece")
+            self.assertEqual(list((mods.mod_dir(mid) / "cards").glob("nope*.json")) if (mods.mod_dir(mid) / "cards").is_dir() else [], [])
+
+
 class RunsOnPython310(unittest.TestCase):
     """The zip says Python 3.10 or newer: no call that only exists from Python 3.12 (Path.is_junction, os.path.isjunction)."""
 
@@ -1875,3 +2116,203 @@ class RunsOnPython310(unittest.TestCase):
             target.mkdir(); plain.mkdir()
             _winapi.CreateJunction(str(target), str(link))
             self.assertEqual((fsutil.is_link(link), fsutil.is_link(plain), fsutil.is_link(Path(tmp) / "missing")), (True, False, False))
+
+
+class PathSafety(unittest.TestCase):
+    """A mod never reaches outside its own folder: a package's entries, a folder's links, and the file paths in its JSON
+    (absolute, a drive, "..") are refused at install, in the check and at export, and are never read, moved or written."""
+
+    def _zip(self, tmp: Path, name: str, entry: str | None = None, mod_json: dict | None = None, link: bool = False) -> str:
+        z = tmp / (name + ".zip")
+        with zipfile.ZipFile(z, "w") as f:
+            f.writestr("zz-path/mod.json", json.dumps(mod_json or {"id": "zz-path", "name": "Path", "version": "1.0.0"}))
+            if entry is not None:
+                info = zipfile.ZipInfo(entry)
+                if link:
+                    info.create_system = 3
+                    info.external_attr = 0o120777 << 16
+                f.writestr(info, "../../zz-sentinel.png" if link else b"\x89PNG zz-sentinel")
+        return str(z)
+
+    def tearDown(self):
+        shutil.rmtree(mods.mod_dir("zz-path"), ignore_errors=True)
+
+    def test_inside_and_leaves(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "mod"; (root / "art").mkdir(parents=True); (Path(tmp) / "mod-other").mkdir()
+            self.assertEqual(fsutil.inside(root, "art/a.png"), root / "art/a.png")
+            for bad in ("../a.png", "art/../../a.png", "..\\a.png", "/a.png", "C:/a.png", "C:a.png", "//server/share/a.png",
+                        "../mod-other/a.png", "art/a.png:stream", "", None, 5):
+                self.assertIsNone(fsutil.inside(root, bad), bad)
+            self.assertTrue(fsutil.leaves("../x.png") and fsutil.leaves("D:\\x.png") and not fsutil.leaves("art/x.png"))
+
+    def test_install_refuses_hostile_package_entries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            for name, entry, link, says in (("dotdot", "zz-path/../../zz-sentinel.png", False, "path leaves the mod folder"),
+                                            ("backslash", "zz-path\\..\\..\\zz-sentinel.png", False, "path leaves the mod folder"),
+                                            ("absolute", "/zz-sentinel.png", False, "path leaves the mod folder"),
+                                            ("drive", "C:/zz-sentinel.png", False, "path leaves the mod folder"),
+                                            ("drive-relative", "C:zz-sentinel.png", False, "path leaves the mod folder"),
+                                            ("unc", "//localhost/c$/zz-sentinel.png", False, "path leaves the mod folder"),
+                                            ("link", "zz-path/art/zz-sentinel.png", True, "is a link; links are not allowed")):
+                with self.assertRaises(ValueError, msg=name) as e:
+                    packages.install(self._zip(tmp, name, entry, link=link))
+                self.assertIn(says, str(e.exception), name)
+                self.assertFalse(mods.mod_dir("zz-path").exists(), name)
+            self.assertEqual([p for p in tmp.parent.glob("zz-sentinel*")] + [p for p in workspace().parent.rglob("zz-sentinel*")], [])
+
+    def test_install_refuses_a_mod_naming_files_outside(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            meta = {"id": "zz-path", "name": "Path", "version": "1.0.0", "preview": "../../outside.png"}
+            with self.assertRaises(ValueError) as e:
+                packages.install(self._zip(Path(tmp), "preview", mod_json=meta))
+            self.assertIn("points outside the mod's folder", str(e.exception))
+            self.assertFalse(mods.mod_dir("zz-path").exists())
+
+    def test_text_and_web_addresses_are_not_paths(self):
+        # other creators' mods must not stop installing for a sentence or a link that only ends like a file name
+        for text in ("https://example.com/mods/preview.png", "Full notes at https://example.com/readme.txt",
+                     "Note: see readme.txt", "A: see cover.png", "And then... the end. See notes.md", "Old path was ../art.png",
+                     "art/a.png", "sounds/x.ogg"):
+            self.assertFalse(fsutil.names_outside(text), text)
+        for path in ("../a.png", "art/../../a.png", "..\\a.png", "/a.png", "C:/a.png", "C:\\x\\a.png", "C:a.png",
+                     "//server/share/a.png", "\\\\server\\share\\a.png", "My Art/../../a.png"):
+            self.assertTrue(fsutil.names_outside(path), path)
+        with tempfile.TemporaryDirectory() as tmp:
+            meta = {"id": "zz-path", "name": "Path", "version": "1.0.0", "homepage": "https://example.com/preview.png",
+                    "description": "Note: see readme.txt"}
+            packages.install(self._zip(Path(tmp), "text", mod_json=meta))
+            self.assertTrue(mods.mod_dir("zz-path").is_dir())
+            self.assertEqual(fsutil.outside_paths(mods.mod_dir("zz-path")), [])
+
+    def test_install_refuses_a_folder_with_a_junction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, outside = Path(tmp) / "zz-path", Path(tmp) / "outside"
+            (src / "art").mkdir(parents=True); outside.mkdir()
+            (outside / "secret.png").write_bytes(b"\x89PNG secret")
+            (src / "mod.json").write_text(json.dumps({"id": "zz-path", "name": "Path", "version": "1.0.0"}), encoding="utf-8")
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(src / "art" / "linked"), str(outside)], capture_output=True)
+            if not (src / "art" / "linked").exists():
+                self.skipTest("no junction on this system")
+            with self.assertRaises(ValueError) as e:
+                packages.install(str(src))
+            self.assertIn("is a link to another place", str(e.exception))
+            self.assertFalse(mods.mod_dir("zz-path").exists())
+            os.rmdir(src / "art" / "linked")   # the junction only, never what it points to
+
+    def test_check_export_and_edits_keep_to_the_mod(self):
+        from tesl_suite import edits
+        with tempfile.TemporaryDirectory() as tmp, TempMod(copy=False) as mid:
+            outside = Path(tmp) / "secret.png"
+            from PIL import Image
+            Image.new("RGBA", (64, 64), (1, 2, 3, 100)).save(outside)
+            before = outside.read_bytes()
+            root = mods.mod_dir(mid)
+            meta = json.loads((root / "mod.json").read_text(encoding="utf-8")); meta["preview"] = os.path.relpath(outside, root).replace("\\", "/")
+            (root / "mod.json").write_text(json.dumps(meta), encoding="utf-8")
+            (root / "cardbacks").mkdir(exist_ok=True)
+            (root / "cardbacks" / "cardbacks.json").write_text(json.dumps({"cardbacks": [{"slug": "zz-back", "name": "Back", "image": str(outside),
+                                                                                          "store": "../" + "../" * 6 + "x.png"}]}), encoding="utf-8")
+            problems = fsutil.outside_paths(root)
+            self.assertEqual(len(problems), 3, problems)
+            self.assertTrue(all("points outside the mod's folder" in p for p in problems))
+            with self.assertRaises(ValueError) as e:
+                packages.export_mod(mid, str(Path(tmp) / "out.zip"))
+            self.assertIn("so it was not exported", str(e.exception))
+            self.assertFalse((Path(tmp) / "out.zip").exists())
+            edits.edit_cardback(mid, "zz-back", image=str(outside))   # repair: the new picture goes inside the mod
+            entry = json.loads((root / "cardbacks" / "cardbacks.json").read_text(encoding="utf-8"))["cardbacks"][0]
+            self.assertEqual((entry["image"], entry["store"]), ("zz-back.png", "zz-back-store.png"))
+            self.assertTrue((root / "cardbacks" / "zz-back.png").is_file() and (root / "cardbacks" / "zz-back-store.png").is_file())
+            with fsutil.operation("test"):
+                self.assertIsNone(fsutil.trash(outside, mid))   # a mod's remove leaves an outside file alone and says so
+                self.assertEqual(len(fsutil.notes()), 1)
+                self.assertIn("is outside the mod's folder, so only the mod's entry was removed", fsutil.notes()[0])
+            with self.assertRaisesRegex(ValueError, "outside Forge's folder; nothing was moved"):
+                fsutil.trash(outside)   # without a mod, a path outside Forge is still refused
+            self.assertEqual(outside.read_bytes(), before, "an outside file was changed")
+
+    def test_a_mod_naming_outside_files_can_be_repaired_in_the_app(self):
+        # a mod made with 1.0.7 that names files elsewhere on the PC: every remove takes out the entry and leaves the file;
+        # a new track file or card back picture goes inside the mod and the entry points at it; nothing outside changes
+        from tesl_suite import edits, avatars, boards, cardbacks, music, opponents, replace, packs, removal
+        with tempfile.TemporaryDirectory() as tmp, TempMod() as mid:
+            root, out = mods.mod_dir(mid), Path(tmp)
+            files = {}
+
+            def point(rel, *keys):
+                p = root / rel
+                d = json.loads(p.read_text(encoding="utf-8-sig")); o = d
+                for k in keys[:-1]:
+                    o = o[k]
+                f = out / f"secret-{len(files):02d}{Path(o[keys[-1]]).suffix or '.png'}"
+                src = (p.parent / o[keys[-1]])
+                f.write_bytes((src.read_bytes() if src.is_file() else b"") + b"secret")
+                files[f.name] = f.read_bytes()
+                o[keys[-1]] = str(f)
+                p.write_text(json.dumps(d, indent=1), encoding="utf-8")
+
+            J = lambda rel: json.loads((root / rel).read_text(encoding="utf-8"))
+            point("music/music.json", "tracks", 0, "file")
+            point("cardbacks/cardbacks.json", "cardbacks", 0, "image"); point("cardbacks/cardbacks.json", "cardbacks", 0, "store")
+            point("cardbacks/cardbacks.json", "cardbacks", -1, "image")
+            point("avatars/avatars.json", "avatars", 1, "image")
+            point("avatars/avatars.json", "avatars", 0, "extra_emotes", 0, "audio")
+            point("avatars/avatars.json", "avatars", 0, "emotes", "Hello", "audio")
+            point("boards/boards.json", "boards", 0, "image")
+            point("opponents/opponents.json", "opponents", 0, "portrait")
+            point("replace/replace.json", "images", 0, "file")
+            point("packs/packs.json", "packs", 0, "art")
+            track, back, last_back = J("music/music.json")["tracks"][0]["slug"], J("cardbacks/cardbacks.json")["cardbacks"][0]["slug"], J("cardbacks/cardbacks.json")["cardbacks"][-1]["slug"]
+            av = J("avatars/avatars.json")["avatars"]
+            ogg = Path(shutil.copyfile(next(p for p in (root / "music").glob("*.ogg")), out.parent / "zz-new-track.ogg"))
+            # repair: a new file for the track and a new picture for the card back, inside the mod
+            edits.edit_track(mid, track, file=str(ogg))
+            ogg.unlink()
+            self.assertEqual(J("music/music.json")["tracks"][0]["file"], f"{track}.ogg")
+            self.assertTrue((root / "music" / f"{track}.ogg").is_file())
+            edits.edit_cardback(mid, back, image=str(root / "avatars" / av[0]["image"]))
+            self.assertEqual(J("cardbacks/cardbacks.json")["cardbacks"][0]["image"], f"{back}.png")
+            # every remove that named an outside file: the entry goes, the file stays, one plain line says so
+            removes = [
+                ("extra emote", lambda: avatars.remove_extra_emote(mid, av[0]["extra_emotes"][0]["slug"], av[0]["slug"]),
+                 lambda: J("avatars/avatars.json")["avatars"][0].get("extra_emotes", [])),
+                ("emote line", lambda: removal.clear_emote(mid, av[0]["slug"], "Hello"), lambda: J("avatars/avatars.json")["avatars"][0].get("emotes", {}).get("Hello")),
+                ("avatar", lambda: avatars.remove(mid, av[1]["slug"]), lambda: [a for a in J("avatars/avatars.json")["avatars"] if a["slug"] == av[1]["slug"]]),
+                ("board", lambda: boards.remove(mid, J("boards/boards.json")["boards"][0]["slug"]), None),
+                ("card back", lambda: cardbacks.remove(mid, last_back), lambda: [c for c in J("cardbacks/cardbacks.json")["cardbacks"] if c["slug"] == last_back]),
+                ("AI opponent", lambda: opponents.remove(mid, J("opponents/opponents.json")["opponents"][0]["slug"]), None),
+                ("image replacement", lambda: replace.remove(mid, J("replace/replace.json")["images"][0]["asset"]), None),
+                ("pack", lambda: packs.remove(mid, J("packs/packs.json")["packs"][0]["slug"]), None),
+            ]
+            for label, fn, left in removes:
+                with fsutil.operation(label):
+                    fn()
+                    said = fsutil.notes()
+                # (an AI opponent's portrait with a drive, like "avatar:" keys, was never treated as a file: no line needed)
+                self.assertTrue((said or label == "AI opponent") and all("only the mod's entry was removed" in s for s in said), (label, said))
+                if left is not None:
+                    self.assertFalse(left(), label)
+            self.assertEqual({p.name: p.read_bytes() for p in out.iterdir()}, files, "an outside file was moved or changed")
+            self.assertEqual([x for x in fsutil.outside_paths(root) if "secret-" in x], [])
+
+    def test_board_model_zip_entry_outside_is_refused(self):
+        from tesl_suite import board_edit
+        with tempfile.TemporaryDirectory() as tmp, TempMod(copy=False) as mid:
+            z = Path(tmp) / "model.zip"
+            with zipfile.ZipFile(z, "w") as f:
+                f.writestr("model.obj", "o x\n")
+                f.writestr("../../zz-sentinel.mtl", "newmtl x\n")
+            with self.assertRaises(ValueError) as e:
+                board_edit.import_model(mid, {"slug": "zz-board"}, str(z))
+            self.assertIn("leaves its folder", str(e.exception))
+
+    def test_a_remove_in_one_mod_never_moves_another_mods_file(self):
+        with TempMod(copy=False) as mid, TempMod(copy=False) as other:
+            theirs = mods.mod_dir(other) / "keep.png"
+            theirs.write_bytes(b"\x89PNG theirs")
+            self.assertIsNone(fsutil.trash(mods.mod_dir(mid) / ".." / other / "keep.png", mid))
+            self.assertTrue(theirs.is_file())
+            fsutil.trash(theirs, other)   # its own mod's remove still works
+            self.assertFalse(theirs.exists())

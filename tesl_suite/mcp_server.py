@@ -135,6 +135,13 @@ TOOLS = {
                        volume_db=("number", "dB after levelling to the game's card voices (-12..12; + louder)"), level=("boolean", "false keeps the file's own loudness")),
                     lambda a: __import__("tesl_suite.sounds", fromlist=["card_voice"]).card_voice(a["mod"], a["card"], a["line"], a["file"],
                         float(a.get("volume_db") or 0.0), a.get("level", True) is not False)),
+    "reframe_old_cards": (_s("Only for TESL: Everlasting older than 1.0.10 (1.0.10 fits the board itself): cards with Forge's standard art frame get art a creature on the board shows without a stretched top row "
+                             "(the art looks about 8% larger in hand). Counts only unless apply is true; undo with restore_old_frames.",
+                             mod=("string", "mod id", True), apply=("boolean", "true changes the cards")),
+                          lambda a: __import__("tesl_suite.framing", fromlist=["reframe_old"]).reframe_old(a["mod"], a.get("apply") is True)),
+    "restore_old_frames": (_s("Put back the frames that reframe_old_cards changed (cards whose frame was changed again since are left).",
+                              mod=("string", "mod id", True)),
+                           lambda a: __import__("tesl_suite.framing", fromlist=["restore_old_frames"]).restore_old_frames(a["mod"])),
     "level_card_voices": (_s("Level a mod's attached card lines to the game's card-voice loudness (about -16 LUFS) plus volume_db; "
                              "all lines, one card's, or one line. Old files go to the suite's trash.",
                              mod=("string", "mod id", True), volume_db=("number", "-12..12 dB"), card=("string", "card name"), line=("string", "line")),
@@ -352,6 +359,8 @@ def handle(msg: dict) -> dict | None:
             from . import fsutil
             with api.LOCK, fsutil.operation("agent: " + name):
                 out = TOOLS[name][1](args)
+                if isinstance(out, dict) and fsutil.notes():
+                    out = {**out, "left_alone": fsutil.notes()}
             result = {"content": [{"type": "text", "text": json.dumps(out, ensure_ascii=False, indent=1, default=str)}]}
         except Exception as e:  # noqa: BLE001 - tool errors are results the agent can read
             result = {"content": [{"type": "text", "text": f"{type(e).__name__}: {e}"}], "isError": True}

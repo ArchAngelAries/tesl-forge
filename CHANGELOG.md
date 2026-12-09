@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.0.8 — mods stay inside their own folder
+
+- **Mods stay inside their own folder:** a file path in a mod that is absolute (such as `C:/...`) or climbs out with
+  `..`, and a link or junction in a mod's folder, are now refused when you install the mod, listed as errors by the
+  check, and stop an export, with the file and field named. Forge no longer reads, copies, overwrites or moves a file
+  outside the mod because the mod named it. Removing something from one mod only ever moves that mod's own files.
+  A mod you already have that names such a file still opens, and its check lists each one. To repair it, give the
+  track a new file or the card back a new picture (they go inside the mod), or remove the item: Forge takes out the
+  mod's entry and leaves the file where it is, and says so.
+- **An item's ability on a creature:** a creature or support that takes an item's ability (such as Staff of
+  Sparks' "When the wielder attacks...") now uses it itself: the wielder is your card, and the text names your card
+  without the item's stat line. Forge reminds you that the item's +power/+health isn't part of the ability. An item
+  ability that only works on an item (When equipped, an item's Last Gasp and similar) is refused with a note that
+  says why, instead of making a card that does nothing.
+- **Rules kept as card settings:** some rules are settings of the card rather than abilities, such as Serpentine
+  Stalker's "may move to attack creatures in the other lane". Borrowing a card's rules now brings these settings
+  too, and taking Serpentine Stalker's lane move (or an Exalt ability) brings the setting it needs. Forge tells you
+  each setting it adds or removes. Saving a card never takes a setting away; one goes only when you change where
+  the card's rules come from and it came with the old rules.
+- **Card art on the board:** with TESL: Everlasting 1.0.10 or later, a creature on the board no longer shows the top
+  row of its picture stretched; the game fits the board view by itself. Cards look the same in the hand as before.
+  For an older Everlasting, `tesl card reframe --mod <mod> --apply` moves the art of cards with Forge's standard frame
+  so the board shows no stretched row; in the hand their art then sits a little lower and looks about 8% larger.
+  `tesl card restore-frames` or Undo puts them back (also as agent tools).
+- **Earlier Swiftclaw cards:** cards made before 1.0.7 by borrowing Tenmar Swiftclaw's rules still attack once.
+  To give one its second attack, open it with Edit and add Swiftclaw's abilities again in the card builder, with
+  "Attacks each turn".
+
 ## 1.0.7 — extra attacks and cards that name themselves
 
 - **Extra attacks:** taking an ability from Tenmar Swiftclaw (or borrowing its rules) now also brings its extra attack,

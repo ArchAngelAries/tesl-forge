@@ -1,6 +1,6 @@
 """Suggests (and with --apply writes) an art frame for every card of the given mods, so heads aren't cut off.
 
-  python tools/auto_frame.py --mod tesl-followers [--mod ...] [--out frames.tsv] [--apply] [--sample-mod zz-frame-test --sample 16]
+  python tools/auto_frame.py --mod <your-mod> [--mod ...] [--out frames.tsv] [--apply] [--sample-mod zz-frame-test --sample 16]
 
 Needs OpenCV (pip install opencv-python) for the face finder; maintainers only, players never run this.
 A card whose art has a face gets the smallest step back (scale >= 1.1) that shows the whole head below the name plate;

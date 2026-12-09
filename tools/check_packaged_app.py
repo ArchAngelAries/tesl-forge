@@ -40,6 +40,11 @@ def call(url: str, body: dict | None = None, expect_error: bool = False):
     return answer
 
 
+def same_path(a, b):
+    """Windows paths: the same folder whatever the letter case (Forge may report the drive or a folder in another case)."""
+    return a is not None and os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     for name in ("--app", "--sample", "--game", "--work"):
@@ -75,12 +80,12 @@ def main() -> int:
             shown = call(url + "/api/info")["game"]
             said = call(url + "/api/cards?limit=5", expect_error=True)
             print(f"only the plain folder: game shown {shown}; message: {said[:400]}")
-            if shown != plain or "Settings > Extra game folders" not in said:
+            if not same_path(shown, plain) or "Settings > Extra game folders" not in said:
                 raise SystemExit("FAILED: the plain folder isn't shown, or the message is missing")
             call(url + "/api/settings", {"game_dirs": [plain, game]})
             shown = call(url + "/api/info")["game"]
             print(f"plain folder first, then the one with TESL: Everlasting, saved without a restart: game shown {shown}")
-            if shown != game:
+            if not same_path(shown, game):
                 raise SystemExit("FAILED: Forge didn't switch to the game folder that has TESL: Everlasting")
         else:
             call(url + "/api/settings", {"game_dirs": [game]})

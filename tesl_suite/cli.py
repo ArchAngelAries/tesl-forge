@@ -245,6 +245,14 @@ def _mod_commands(sub):
     fr.set_defaults(fn=_simple(lambda a: __import__("tesl_suite.framing", fromlist=["x"]).set_frame(a.mod, a.card, a.scale, a.x, a.y) if a.scale is not None
                                else __import__("tesl_suite.framing", fromlist=["x"]).current(a.mod, a.card),
         lambda p: print(json.dumps(p))))
+    rf = c.add_parser("reframe", help="for TESL: Everlasting older than 1.0.10: cards with Forge's standard art frame get art the board shows without a stretched top row (hand art about 8% larger; counts only without --apply; undo with restore-frames)")
+    rf.add_argument("--mod", required=True); rf.add_argument("--apply", action="store_true")
+    rf.set_defaults(fn=_simple(lambda a: __import__("tesl_suite.framing", fromlist=["x"]).reframe_old(a.mod, a.apply),
+        lambda p: print(f"{p['mod']}: {p['old_frame_before']} card(s) with the old frame" + (f", {p['changed']} changed, {p['old_frame_after']} left" if p['applied'] else " (nothing changed; add --apply)"))))
+    rs = c.add_parser("restore-frames", help="put back the frames that 'card reframe --apply' changed")
+    rs.add_argument("--mod", required=True)
+    rs.set_defaults(fn=_simple(lambda a: __import__("tesl_suite.framing", fromlist=["x"]).restore_old_frames(a.mod),
+        lambda p: print(f"{p['mod']}: {p['restored']} card(s) restored")))
     ch = c.add_parser("change", help="change an original card in place (offline gameplay mod): copies it into the mod; then edit it with 'tesl mod edit <mod> card <card> --set cost=...'")
     ch.add_argument("--mod", required=True); ch.add_argument("--card", required=True, help="original card name or id")
     ch.set_defaults(fn=_simple(lambda a: __import__("tesl_suite.changes", fromlist=["x"]).change_card(find_install(a.game), a.mod, a.card),
@@ -803,7 +811,10 @@ def main(argv=None) -> int:
     try:
         from . import fsutil
         with fsutil.operation("tesl " + " ".join(a for a in (argv if argv is not None else sys.argv[1:]) if not a.startswith("--"))[:80]):
-            return args.fn(args) or 0
+            rc = args.fn(args) or 0
+            for line in fsutil.notes():   # e.g. a file the mod named outside its folder, left where it is
+                print(line, file=sys.stderr if args.json else sys.stdout)
+            return rc
     except Exception as ex:
         if args.json:
             print(json.dumps({"error": f"{type(ex).__name__}: {ex}"}))
