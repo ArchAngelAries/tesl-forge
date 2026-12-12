@@ -532,6 +532,7 @@ VIEWS.cards = async main => {
   for (const c of d.cards) grid.append(h("div", { class: "tile" + (c.preview ? " game-preview" : ""), title: (c.text || "").replace(/<[^>]+>/g, "") }, h("img", { src: c.preview || c.art || "", alt: c.name }), c.preview ? null : h("div", { class: "cost" }, c.cost ?? ""),
     h("div", { class: "cap" }, h("b", {}, c.name), h("small", {}, dots(c), ` ${c.type}${c.type === "Creature" ? ` ${c.attack}/${c.health}` : ""}`)),
     h("button", { style: "margin:0 0 10px 10px", title: "Open this card in the card builder (stats, art, keywords and abilities)", onclick: e => { e.stopPropagation(); loadForEdit(c); } }, "Edit"),
+    h("button", { style: "margin:0 0 10px 6px", title: "The moving face a premium copy of this card shows: preset, mask and strengths", onclick: async e => { e.stopPropagation(); await loadForEdit(c, premiumBox); } }, "Premium"),
     h("button", { style: "margin:0 10px 10px 6px", title: "Name, stats, rarity, text, arena and art only", onclick: e => { e.stopPropagation(); editDialog("card", c.slug, "Details of " + c.name, [
       ["name", "Name", "text", c.name], ["cost", "Cost", "number", c.cost], ["attack", "Power", "number", c.attack], ["health", "Health", "number", c.health],
       ["rarity", "Rarity", "select", c.rarity, [["Common", "Common"], ["Rare", "Rare"], ["Epic", "Epic"], ["Legendary", "Legendary"]]],
@@ -573,9 +574,32 @@ VIEWS.cards = async main => {
   const f = { name: h("input", { placeholder: "Card name" }), cost: h("input", { type: "number", min: 0 }), attack: h("input", { type: "number", min: 0 }),
     health: h("input", { type: "number", min: 0 }), rarity: h("select", {}, ["", "Common", "Rare", "Epic", "Legendary"].map(r => h("option", { value: r }, r || "(template's)"))),
     text: h("textarea", { placeholder: "Leave empty to use the abilities' own text" }), unique: h("input", { type: "checkbox" }) };
+  // FRG-39: the card's own attributes and creature types (the template's until changed; only changes are sent)
+  const ATTRS = d.attributes || ["Strength", "Intelligence", "Willpower", "Agility", "Endurance"];
+  const attrBoxes = Object.fromEntries(ATTRS.map(a => [a, h("input", { type: "checkbox", onchange: () => { sub.attrsTouched = true; } })]));
+  const typeSel = [0, 1].map(() => h("select", { onchange: () => { sub.typesTouched = true; } }, h("option", { value: "" }, "(none)"),
+    (d.creature_types || []).map(t => h("option", { value: t }, t.replace(/_/g, " ")))));
+  const sub = { attrsTouched: false, typesTouched: false, creature: true };
+  const typesField = field("Creature types (up to two; Animal, Undead and the like follow them)", h("div", { class: "row" }, ...typeSel));
+  function showSubtypes(subtypes, type) {
+    for (const a of ATTRS) attrBoxes[a].checked = (subtypes || []).includes(a);
+    const own = (subtypes || []).filter(s => (d.creature_types || []).includes(s));
+    typeSel.forEach((s, i) => { s.value = own[i] || ""; });
+    sub.creature = !type || type === "Creature"; typesField.classList.toggle("hidden", !sub.creature);
+    sub.attrsTouched = false; sub.typesTouched = false;
+  }
+  function subtypeBody(body) {
+    if (sub.attrsTouched) { const on = ATTRS.filter(a => attrBoxes[a].checked);
+      if (on.length > 3) { toast("A card has at most three attributes.", true); return false; }
+      body.attributes = on.length ? on : ["Neutral"]; }
+    if (sub.typesTouched && sub.creature) body.types = [...new Set(typeSel.map(s => s.value).filter(Boolean))];
+    return true;
+  }
   // rules: null = the template's own rules untouched; otherwise the list of abilities below (and keywords) define them.
   const sel = { template: null, art: null, artSrc: null, rules: null, keywords: {}, keywordsTouched: false, rulesTouched: false, editing: null, loadedText: "" };
   const previewBox = h("div", {}), cropsBox = h("div", {}), rulesBox = h("div", {}), notesBox = h("div", {});
+  const premiumBox = h("div", {}, h("div", { class: "panel", style: "margin-top:14px" }, h("h2", { style: "margin-top:0" }, "Premium look"),
+    h("p", { class: "sub" }, "The moving face a premium copy shows. Press Premium (or Edit) on a saved card to set its look here.")));
   const tLabel = h("div", { class: "sub" }, "Pick a template card →");
   const autoText = () => {
     const parts = [];
@@ -679,6 +703,9 @@ VIEWS.cards = async main => {
     h("div", { class: "field" }, h("label", {}, "Art (square, painted; the game shows the top band in hand and a centred circle on the board)"),
       dropZone("Drop an image or click to choose", "image/*", (path, src) => { sel.art = path; sel.artSrc = src; draw(); }), cropsBox),
     h("label", { class: "switch" }, f.unique, h("span", { class: "knob" }), h("span", {}, "Unique (one copy per deck)")),
+    field("Attributes (none ticked: neutral; deck building counts these)", h("div", { class: "row" },
+      ...ATTRS.map(a => h("label", { class: "switch" }, attrBoxes[a], h("span", { class: "knob" }), h("span", {}, a))))),
+    typesField,
     h("div", { class: "toolbar" }, h("span", { class: "grow" }), cancelEdit, h("button", { class: "primary", onclick: async () => {
       if (sel.editing) return saveEdit();
       if (!sel.template) return toast("Pick a template card first.", true);
@@ -687,15 +714,16 @@ VIEWS.cards = async main => {
       if (sel.rules !== null) body.abilities = sel.rules.map(r => ({ card: String(r.card), ability: r.ability,
         params: Object.fromEntries(r.params.filter(p => p.now !== p.value).map(p => [p.key, p.now])) }));
       if (sel.keywordsTouched) body.keywords = sel.keywords;
+      if (!subtypeBody(body)) return;
       const res = await act(() => api(`/api/mods/${state.mod}/cards`, { method: "POST", body }), "Card created");
       (res.card.notes || []).forEach(n => toast("Check: " + n));
       refresh(); } }, createLabel)));
   // FRG-13 Edit: the builder opens with the card as it was built (template, keywords, abilities and their numbers)
-  async function loadForEdit(c) {
+  async function loadForEdit(c, scrollTo) {
     const b = c.build || {};
     sel.editing = c; sel.art = null; sel.artSrc = c.art || null; sel.rulesTouched = false; sel.keywordsTouched = false;
     f.name.value = c.name || ""; f.cost.value = c.cost ?? ""; f.attack.value = c.attack ?? ""; f.health.value = c.health ?? "";
-    f.rarity.value = c.rarity || ""; f.unique.checked = !!c.unique;
+    f.rarity.value = c.rarity || ""; f.unique.checked = !!c.unique; showSubtypes(c.subtypes, c.type);
     f.text.value = (c.text || ""); sel.loadedText = f.text.value;
     sel.template = { id: b.rules_template ?? b.template ?? c.id, name: b.template_name || c.name, cost: c.cost, attack: c.attack, health: c.health, type: c.type };
     tLabel.textContent = "Template: " + sel.template.name + " (kept when editing)";
@@ -718,9 +746,12 @@ VIEWS.cards = async main => {
         sel.rules.push({ card: info.id, cardName: info.name, ability: ab.id, label: ab.label, text: (info.text || "").replace(/<[^>]+>/g, "").replace(info.name, c.name), params });
       }
     }
+    premiumBox.innerHTML = ""; premiumBox.append(premiumSection(c));
     createLabel.textContent = "Save changes to " + c.name; cancelEdit.classList.remove("hidden");
     drawRules(); draw();
-    form.scrollIntoView({ behavior: "smooth", block: "start" });
+    // the premium jump waits for its section (and the preview above it) to draw, or the page moves under it
+    if (scrollTo) { await premiumBox.firstChild.ready; await new Promise(r => requestAnimationFrame(r)); scrollTo.scrollIntoView({ block: "start" }); }
+    else form.scrollIntoView({ behavior: "smooth", block: "start" });
     toast("Editing " + c.name + ": change anything, then Save changes.");
   }
   async function saveEdit() {
@@ -733,16 +764,220 @@ VIEWS.cards = async main => {
       body.keywords = Object.fromEntries(kwDefs.map(k => [k.label, k.kind === "int" ? (+sel.keywords[k.label] || 0) : !!sel.keywords[k.label]]));
     }
     if (f.text.value !== sel.loadedText) body.text = f.text.value;   // unchanged text: rewritten from the rules when they changed
+    if (!subtypeBody(body)) return;
     const res = await act(() => api(`/api/mods/${encodeURIComponent(state.mod)}/edit/card/${encodeURIComponent(c.slug)}`, { method: "POST", body }), "Saved " + (f.name.value || c.name));
     ((res && res.card && res.card.notes) || []).forEach(n => toast("Check: " + n));
     refresh();
   }
   const right = h("div", {},
-    h("div", { class: "panel" }, h("b", {}, "Template card"), tLabel, cardPicker(c => { sel.template = c; tLabel.textContent = "Template: " + c.name; draw(); }, { all: true })),
+    h("div", { class: "panel" }, h("b", {}, "Template card"), tLabel, cardPicker(async c => { sel.template = c; tLabel.textContent = "Template: " + c.name; draw();
+      const t = await api(`/api/cards/${c.id}/abilities`); showSubtypes(t.subtypes, t.type); }, { all: true })),
     rulesPanel);
-  main.append(h("div", { class: "split" }, h("div", {}, form, h("h2", {}, "Preview"), previewBox, h("p", { class: "sub" }, "Approximate: the game draws the real frame, gems and text from the card data.")), right));
+  main.append(h("div", { class: "split" }, h("div", {}, form, h("h2", {}, "Preview"), previewBox, h("p", { class: "sub" }, "Approximate: the game draws the real frame, gems and text from the card data."), premiumBox), right));
   drawRules(); draw();
 };
+
+// ---- FRG-17: a card's premium look (the moving face of premium copies) ------------------------------------------------
+let premiumCatalog = null;   // /api/premium/presets, loaded once
+function premiumSection(c) {
+  const mod = encodeURIComponent(state.mod), slug = encodeURIComponent(c.slug);
+  const base = `/api/mods/${mod}/premium/${slug}`;
+  const box = h("div", { class: "panel", style: "margin-top:14px" });
+  let info = null, stamp = Date.now(), channel = "all", stopAnim = null;
+  const save = async (body, okText) => { info = await act(() => api(base, { method: "POST", body }), okText); stamp = Date.now(); draw(); };
+  async function draw() {
+    if (stopAnim) { stopAnim(); stopAnim = null; }
+    if (!premiumCatalog) premiumCatalog = await api("/api/premium/presets");
+    if (!info) info = await api(base);
+    const cat = premiumCatalog;
+    box.innerHTML = "";
+    box.append(h("h2", { style: "margin-top:0" }, "Premium look: " + (info.name || c.name)),
+      h("p", { class: "sub" }, "The moving face a premium copy of this card shows in the collection, in hand and on the board. A preset (an original card's premium look) brings the moving textures; your mask says where they go on your art."));
+    // on / off
+    const onBox = h("input", { type: "checkbox" }); onBox.checked = !info.off;
+    onBox.onchange = () => save({ off: !onBox.checked }, onBox.checked ? "Premium copies move" : "Premium copies keep the normal face");
+    box.append(h("label", { class: "switch" }, onBox, h("span", { class: "knob" }), h("span", {}, "Premium copies move (off: they keep the normal face)")));
+    if (info.off) return;
+    // preset list: only names that load in the game, grouped by effect
+    const filter = h("input", { placeholder: "Search presets by card name or effect…", style: "width:100%" });
+    const sel = h("select", { size: 8, style: "width:100%" });
+    const fill = () => {
+      const q = filter.value.trim().toLowerCase();
+      sel.innerHTML = "";
+      for (const g of cat.groups) {
+        const items = g.presets.filter(e => !q || e.name.toLowerCase().includes(q) || g.group.toLowerCase().includes(q));
+        if (!items.length) continue;
+        const og = h("optgroup", { label: `${g.group} (${items.length})` });
+        for (const e of items) og.append(h("option", { value: e.name, selected: e.name === info.preset }, e.name + (e.default ? " (default)" : "")));
+        sel.append(og);
+      }
+    };
+    filter.oninput = fill; fill();
+    sel.onchange = () => save({ preset: sel.value }, "Preset: " + sel.value);
+    const p = info.preset_info;
+    const tx = p ? [["warp", p.textures._Distortion], ["overlay", p.textures._Overlay], ["light/sparkles", p.textures._AddOverlay], ["glow", p.textures._AddPan]]
+      .filter(x => x[1]).map(x => `${x[0]}: ${x[1]}`).join(" · ") : "";
+    box.append(h("h3", {}, "Preset"),
+      h("p", { class: "sub" }, `${cat.total} original cards' premium looks, grouped by what moves. Every name here loads in the game.`),
+      filter, sel,
+      h("p", { class: "sub" }, info.preset_loads ? `Now: ${info.preset}${info.preset_set ? "" : " (the default)"} — ${p.group}. ${tx}`
+        : `Now: ${info.preset} — this name has no premium look the game can load, so the card keeps its normal face. Pick one from the list.`),
+      ...(info.preset_set ? [h("button", { onclick: () => save({ preset: "" }, "Back to the default preset") }, "Use the default preset")] : []));
+    // mask
+    const chanSel = h("select", {}, [["all", "All channels"], ["R", "Red: ripple"], ["G", "Green: colour glow"], ["B", "Blue: drifting overlay"], ["A", "Alpha: light and sparkles"], ["none", "Art only"]]
+      .map(([v, t]) => h("option", { value: v, selected: v === channel }, t)));
+    chanSel.onchange = () => { channel = chanSel.value; guideImg.src = `${base}/guide.png?channel=${channel}&v=${stamp}`; };
+    const guideImg = h("img", { src: `${base}/guide.png?channel=${channel}&v=${stamp}`, alt: "mask guide", style: "width:100%;max-width:360px;border:1px solid var(--line);border-radius:6px" });
+    const drop = dropZone("Drop a mask PNG or click to choose", "image/png", async path => {
+      info = await act(() => api(`${base}/mask`, { method: "POST", body: { file: path } }), "Mask imported");
+      (info.notes || []).forEach(n => toast("Check: " + n)); stamp = Date.now(); draw(); });
+    box.append(h("h3", {}, "Mask"),
+      h("p", { class: "sub" }, info.mask ? `Own mask: ${info.mask}` : "Default mask: a still centre and gentle movement toward the edges, on any art. Paint your own for a look that fits your picture."),
+      h("p", { class: "sub" }, "Only the part of the art the card shows matters. In the guide, the white frame is what a card in hand shows and the dashed gold frame what a creature on the board shows; the darker area is never seen. Paint inside the frames."),
+      h("div", { style: "display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start" },
+        h("div", {}, guideImg, h("div", { class: "toolbar", style: "margin-top:6px" }, h("span", {}, "Show "), chanSel)),
+        h("div", { style: "flex:1;min-width:220px" },
+          h("ul", { class: "sub", style: "padding-left:18px;margin-top:0" }, cat.channels.map(ch => h("li", {}, h("b", {}, `${ch.colour[0].toUpperCase() + ch.colour.slice(1)} = ${ch.effect}. `), ch.says))),
+          h("p", { class: "sub" }, "White = the full effect, black = none, grey = partly. Save the mask as a PNG with all four channels (RGBA), the same square as the art."),
+          drop,
+          h("div", { class: "toolbar", style: "margin-top:6px" },
+            h("a", { href: `${base}/template.png?v=${stamp}`, download: `${c.slug}-mask-start.png` }, h("button", {}, "Download a starting mask")),
+            info.mask ? h("button", { onclick: async () => { info = await act(() => api(`${base}/mask`, { method: "DELETE" }), "Back to the default mask"); stamp = Date.now(); draw(); } }, "Use the default mask") : null))));
+    // strengths
+    const rows = cat.controls.map(ctl => {
+      const v = info.strengths[ctl.key] ?? 1;
+      const out = h("b", { style: "width:42px;display:inline-block" }, "×" + v);
+      const r = h("input", { type: "range", min: ctl.min, max: ctl.max, step: ctl.step, value: v, style: "flex:1" });
+      let timer = null;
+      r.oninput = () => { out.textContent = "×" + r.value; preview.set(ctl.key, +r.value);
+        // saved quietly: the section is not rebuilt, so a drag in progress keeps going
+        clearTimeout(timer); timer = setTimeout(async () => { info = await act(() => api(base, { method: "POST", body: { strengths: { [ctl.key]: +r.value } } })); }, 400); };
+      return h("div", { class: "field" }, h("label", {}, ctl.label, h("span", { class: "sub" }, " — " + ctl.says)),
+        h("div", { style: "display:flex;gap:8px;align-items:center" }, r, out));
+    });
+    box.append(h("h3", {}, "Strength"), h("p", { class: "sub" }, "Each one scales the preset's own value: ×1 is the look as the original card has it."), ...rows,
+      ...(Object.keys(info.strengths).length ? [h("button", { onclick: () => save({ strengths: Object.fromEntries(cat.controls.map(x => [x.key, 1])) }, "Strengths back to ×1") }, "All back to ×1")] : []));
+    // own moving pictures (overlay, light, pan, ripple): the preset's by default, or the creator's own
+    const slotsBox = h("div", {});
+    box.append(h("h3", {}, "Moving pictures"),
+      h("p", { class: "sub" }, "The preset brings four pictures that move over your art. Keep the preset's, or bring your own for any of them: draw it, import it here, and check it in the game. " + cat.texture_rules),
+      slotsBox,
+      h("details", { style: "margin-top:8px" }, h("summary", {}, "What these pictures can't do"),
+        h("ul", { class: "sub", style: "padding-left:18px" }, cat.cannot.map(t => h("li", {}, t)))));
+    const presetSlots = api(`${base}/preset-slots`).catch(() => null);   // the preset's tiling (read once from the game, then cached)
+    for (const s of cat.texture_slots) {
+      const t = info.textures[s.key];
+      const tileImg = h("img", { alt: "2x2 tile check", style: "display:none;width:256px;height:256px;border:1px solid var(--line);border-radius:6px;margin-top:6px" });
+      const thumb = h("img", { src: t.url ? `${t.url}?v=${stamp}` : `${base}/texture/${s.key}/preset.png`, alt: s.label,
+        style: "width:96px;height:96px;object-fit:cover;border:1px solid var(--line);border-radius:6px;background:#111" });
+      const drop = dropZone(`Drop your ${s.label.toLowerCase()} PNG or click to choose`, "image/png", async path => {
+        info = await act(() => api(`${base}/texture/${s.key}`, { method: "POST", body: { file: path } }), s.label + ": your picture");
+        stamp = Date.now(); draw(); });
+      const tx = h("input", { type: "number", step: "0.1", min: "0.05", max: "16", style: "width:70px", value: t.tiling ? t.tiling[0] : "" });
+      const ty = h("input", { type: "number", step: "0.1", min: "0.05", max: "16", style: "width:70px", value: t.tiling ? t.tiling[1] : "" });
+      const tilingNote = h("span", { class: "sub" }, t.tiling ? "" : "the preset's");
+      presetSlots.then(ps => { const pt = ps && ps[s.key] && ps[s.key].tiling;
+        if (pt && !t.tiling) { tx.placeholder = pt[0]; ty.placeholder = pt[1]; tilingNote.textContent = `the preset's: ${pt[0]} × ${pt[1]}`; } });
+      slotsBox.append(h("div", { class: "field", style: "border-top:1px solid var(--line);padding-top:10px" },
+        h("label", {}, s.label, h("span", { class: "sub" }, ` (where the mask is ${s.mask})`)),
+        h("p", { class: "sub", style: "margin:2px 0 6px" }, s.says),
+        h("div", { style: "display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start" }, thumb,
+          h("div", { style: "flex:1;min-width:240px" },
+            h("p", { class: "sub", style: "margin-top:0" }, t.url ? `Your picture: ${t.file}` : t.missing ? `Your picture ${t.file} is missing: the game uses the preset's.`
+              : `The preset's own${t.preset_texture ? ` (${t.preset_texture})` : ""}.`),
+            drop,
+            h("div", { class: "toolbar", style: "margin-top:6px" },
+              h("a", { href: `${base}/texture/${s.key}/preset.png`, download: `${c.slug}-${s.key}-start.png` }, h("button", { title: "The preset's own picture as a PNG: already tileable and the right size, a starting point to repaint" }, "Download the preset's picture")),
+              h("button", { onclick: () => { const on = tileImg.style.display === "none"; tileImg.style.display = on ? "block" : "none"; if (on) tileImg.src = `${base}/texture/${s.key}/tile.png?v=${stamp}`; } }, "2×2 tile check"),
+              t.url || t.missing ? h("button", { onclick: async () => { info = await act(() => api(`${base}/texture/${s.key}`, { method: "DELETE" }), s.label + ": the preset's"); stamp = Date.now(); draw(); } }, "Use the preset's") : null),
+            h("div", { class: "toolbar", style: "margin-top:6px" }, h("span", {}, "Tiling across "), tx, h("span", {}, " down "), ty,
+              h("button", { onclick: () => save2(s, [+tx.value, +ty.value]) }, "Set"),
+              t.tiling ? h("button", { onclick: () => save2(s, null) }, "Preset's tiling") : null, tilingNote),
+            tileImg))));
+    }
+    async function save2(s, tiling) {
+      if (tiling && !(tiling[0] && tiling[1])) { toast("Enter both numbers (how many times the picture repeats across and down)."); return; }
+      info = await act(() => api(`${base}/tiling/${s.key}`, { method: "POST", body: { tiling } }), s.label + (tiling ? `: tiling ${tiling[0]} × ${tiling[1]}` : ": the preset's tiling"));
+      stamp = Date.now(); draw();
+    }
+    // approximate preview
+    const preview = premiumPreview(info, info.strengths);
+    stopAnim = preview.stop;
+    box.append(h("h3", {}, "Preview (approximate)"), preview.el,
+      h("p", { class: "sub" }, "Approximate: a rough imitation in this window of where things move and glow. Your own pictures are drawn scrolling; the preset's are stand-ins. The game's shader, the preset's own textures and colours look different. Check the real look in the game (a premium copy in the collection)."),
+      h("div", { class: "toolbar" }, h("button", { title: "Remove the premium block: the default preset, the default mask and the preset's moving pictures (imported mask and picture files stay in the mod's art folder)",
+        onclick: () => save({ default: true }, "Back to the default premium look") }, "Reset to the default look")));
+  }
+  box.ready = draw().catch(e => box.append(h("p", { class: "sub" }, e.message)));
+  return box;
+}
+
+// A rough canvas imitation of the premium shader (where things move and glow), never the game's real look.
+function premiumPreview(info, strengths) {
+  const W = 192, Hh = 230, N = 256;
+  const canvas = h("canvas", { width: W, height: Hh, style: "border:1px solid var(--line);border-radius:6px;background:#000;width:192px;height:230px" });
+  const k = { speed: 1, ripple: 1, glow: 1, light: 1, ...strengths };
+  let art = null, mask = null, running = true;
+  const own = {};   // the creator's own moving pictures (slot key -> N x N pixels), drawn scrolling and tiled
+  const load = src => new Promise(res => { if (!src) return res(null); const im = new Image(); im.onload = () => res(im); im.onerror = () => res(null); im.src = src; });
+  const pixels = im => { const cv = document.createElement("canvas"); cv.width = cv.height = N; const x = cv.getContext("2d"); x.drawImage(im, 0, 0, N, N); return x.getImageData(0, 0, N, N).data; };
+  const defaultMask = () => { const d = new Uint8ClampedArray(N * N * 4);
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const dx = (x - (N - 1) / 2) / (N / 2), dy = (y - (N - 1) / 2) / (N / 2);
+      const v = Math.max(0, Math.min(1, (Math.hypot(dx, dy) - 0.55) / 0.5)) * 0.6 * 255; d.set([v, v, v, v], (y * N + x) * 4); } return d; };
+  const noise = (() => { const n = 64, t = new Float32Array(n * n).map(() => Math.random());
+    const at = (x, y) => t[((y % n + n) % n) * n + ((x % n + n) % n)];
+    return (x, y) => { const xi = Math.floor(x), yi = Math.floor(y), fx = x - xi, fy = y - yi;
+      return (at(xi, yi) * (1 - fx) + at(xi + 1, yi) * fx) * (1 - fy) + (at(xi, yi + 1) * (1 - fx) + at(xi + 1, yi + 1) * fx) * fy; }; })();
+  const tint = (() => { const pan = ((info.preset_info || {}).textures || {})._AddPan || "";
+    const l = pan.toLowerCase(); return /orange|red|fire/.test(l) ? [255, 140, 40] : /blue|snow/.test(l) ? [90, 160, 255] : /green/.test(l) ? [90, 255, 120] : /purple/.test(l) ? [200, 110, 255] : [255, 230, 170]; })();
+  const ctx = canvas.getContext("2d"), out = ctx.createImageData(W, Hh);
+  const [l, t, r, b] = info.windows.hand;
+  // the mask comes as two opaque pictures (a browser would premultiply its alpha and lose red, green and blue where alpha is 0)
+  const maskBase = info.mask_url ? `/api/mods/${encodeURIComponent(info.mod)}/premium/${encodeURIComponent(info.card)}/mask-` : null;
+  const ownKeys = Object.keys(info.textures || {}).filter(key => info.textures[key].url);
+  Promise.all([load(info.art_url), load(maskBase && maskBase + "rgb.png?v=" + Date.now()), load(maskBase && maskBase + "a.png?v=" + Date.now()),
+               ...ownKeys.map(key => load(info.textures[key].url + "?v=" + Date.now()))]).then(([a, m, ma, ...ot]) => {
+    ownKeys.forEach((key, i) => { if (ot[i]) own[key] = pixels(ot[i]); });
+    art = a ? pixels(a) : null;
+    if (m && ma) { mask = pixels(m); const al = pixels(ma); for (let i = 3; i < mask.length; i += 4) mask[i] = al[i - 3]; } else mask = defaultMask();
+    frame(); });
+  const start = performance.now();
+  const tile = key => { const t = (info.textures[key] || {}).tiling; return t ? [t[0], t[1]] : [1, 1]; };
+  const sample = (px, x, y) => { const xi = ((Math.floor(x) % N) + N) % N, yi = ((Math.floor(y) % N) + N) % N; return (yi * N + xi) * 4; };
+  function frame() {
+    if (!running || !canvas.isConnected && performance.now() - start > 2000) return;
+    const time = (performance.now() - start) / 1000 * k.speed;
+    const o = out.data;
+    for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) {
+      const u = (l + (r - l) * x / W) * N, v = (t + (b - t) * y / Hh) * N;
+      const ui = Math.max(0, Math.min(N - 1, u | 0)), vi = Math.max(0, Math.min(N - 1, v | 0)), mi = (vi * N + ui) * 4;
+      const mr = mask[mi] / 255, mg = mask[mi + 1] / 255, mb = mask[mi + 2] / 255, ma = mask[mi + 3] / 255;
+      const wob = mr * 3 * k.ripple;
+      let du = wob * Math.sin(v / 9 + time * 2.2), dv = wob * Math.cos(u / 11 + time * 1.7);
+      if (own.ripple) { const [sx, sy] = tile("ripple"), ri = sample(own.ripple, u * sx + time * 12, v * sy + time * 8);   // own flow map: red/green around 128
+        du = mr * 8 * k.ripple * (own.ripple[ri] - 128) / 128; dv = mr * 8 * k.ripple * (own.ripple[ri + 1] - 128) / 128; }
+      const su = Math.max(0, Math.min(N - 1, (u + du) | 0)), sv = Math.max(0, Math.min(N - 1, (v + dv) | 0));
+      const ai = (sv * N + su) * 4;
+      let R = art ? art[ai] : 40, G = art ? art[ai + 1] : 40, B = art ? art[ai + 2] : 40;
+      if (own.overlay) { const [sx, sy] = tile("overlay"), oi = sample(own.overlay, u * sx + time * 14, v * sy + time * 4), cover = own.overlay[oi + 3] / 255 * mb;
+        R += (own.overlay[oi] - R) * cover; G += (own.overlay[oi + 1] - G) * cover; B += (own.overlay[oi + 2] - B) * cover; }
+      else { const cloud = noise(u / 24 + time * 0.6, v / 24) * mb * 0.7;                  // blue: drifting overlay
+        R += (200 - R) * cloud; G += (205 - G) * cloud; B += (215 - B) * cloud; }
+      if (own.pan) { const [sx, sy] = tile("pan"), pi = sample(own.pan, u * sx - time * 18, v * sy + time * 6), f = mg * 0.6 * k.glow / 255;
+        R += own.pan[pi] * f; G += own.pan[pi + 1] * f; B += own.pan[pi + 2] * f; }
+      else { const pan = mg * 0.35 * k.glow * (0.5 + 0.5 * Math.sin(u / 30 - time * 1.5));  // green: panning colour light
+        R += tint[0] * pan; G += tint[1] * pan; B += tint[2] * pan; }
+      if (own.light) { const [sx, sy] = tile("light"), li = sample(own.light, u * sx - time * 10, v * sy - time * 16), f = ma * 0.8 * k.light / 255;
+        R += own.light[li] * f; G += own.light[li + 1] * f; B += own.light[li + 2] * f; }
+      else { const spark = ma * 0.45 * k.light * Math.pow(noise(u / 6 - time * 2, v / 6 + time), 4) * 3;   // alpha: added light
+        R += 255 * spark; G += 235 * spark; B += 200 * spark; }
+      const oi = (y * W + x) * 4; o[oi] = R; o[oi + 1] = G; o[oi + 2] = B; o[oi + 3] = 255;
+    }
+    ctx.putImageData(out, 0, 0);
+    setTimeout(() => requestAnimationFrame(frame), 50);
+  }
+  return { el: canvas, stop: () => { running = false; }, set: (key, v) => { k[key] = v; } };
+}
 
 VIEWS.decks = async main => {
   const d = state.detail;
@@ -1223,6 +1458,9 @@ VIEWS.settings = async main => {
     } }, "Browse…"))
     : h("small", { class: "sub" }, "Browse opens a folder picker in the TESL Forge window. Here in a browser, type the folder.");
   main.append(h("div", { class: "panel" },
+    // FRG-42: per saved folder, what Forge found there; a folder Forge can't use is marked as a problem, never shown as working
+    (st.folders || []).length ? h("div", { class: "folder-report" }, h("b", {}, "What Forge found in these folders"),
+      st.folders.map(x => h("div", { class: x.ok ? "ok" : "err" }, (x.ok ? "\u2713 " : "\u2717 ") + x.message))) : null,
     field("Extra game folders", dirs, "More installs of The Elder Scrolls Legends (a second copy, a Bethesda.net install). Forge uses the first game folder that has TESL: Everlasting. The one next to TESL Forge and your Steam libraries are found automatically."),
     browse(dirs),
     field("Extra Steam folders", steam, "Only if Steam keeps your games somewhere TESL Forge does not look."),
@@ -1230,6 +1468,7 @@ VIEWS.settings = async main => {
     field("Blender (blender.exe)", blender), field("ffmpeg", ffmpeg),
     h("div", { class: "toolbar" }, h("span", { class: "grow" }), h("button", { class: "primary", onclick: async () => {
       const r = await act(() => api("/api/settings", { method: "POST", body: { game_dirs: lines(dirs), steam_dirs: lines(steam), blender: blender.value.trim(), ffmpeg: ffmpeg.value.trim() } }), "Settings saved");
+      if (r && (r.folders || []).some(x => !x.ok)) toast("Some folders have no TESL game with TESL: Everlasting: see \"What Forge found in these folders\"", true);
       if (r) { try { $("#game-path").textContent = "Game: " + (await api("/api/info")).game; } catch (e) { /* no game folder found yet */ } route(); } } }, "Save"))));
 };
 
@@ -1927,6 +2166,54 @@ async function storyEditor(editor, slug) {
     return box;
   }
 
+  // FRG-16: the story's own picture behind its episode screen, previewed at the game's 16:9 screen shape. Forge crops
+  // and saves it at once (one undo step); the game shows it in place of the skin's art.
+  function backgroundInput() {
+    const frame = h("div", { style: "width:100%;max-width:480px;aspect-ratio:16/9;border:1px solid var(--line);border-radius:6px;background:var(--img-bg) center/cover no-repeat;display:flex;align-items:center;justify-content:center" });
+    const note = h("small", { class: "sub" });
+    const remove = h("button", { class: "danger" }, "Remove");
+    // Where it goes: the whole screen (default), or behind the story's panel (the skin stays; only its far background changes).
+    const place = h("select", {}, h("option", { value: "screen" }, "Fill the whole screen"), h("option", { value: "panel" }, "Behind the story's panel"));
+    const placeRow = h("label", { class: "sub", style: "display:flex;gap:8px;align-items:center;margin-top:6px" }, h("span", { style: "white-space:nowrap" }, "Where it goes"), place);
+    place.onchange = async () => {
+      const r = await act(() => api(`/api/mods/${state.mod}/stories/${doc.slug}/background`, { method: "POST", body: { place: place.value } }), "Saved");
+      if (r.place === "panel") doc.background_place = loaded.story.background_place = "panel";
+      else { delete doc.background_place; delete loaded.story.background_place; }
+      show();
+    };
+    const show = (stamp) => {
+      const has = !!doc.background;
+      place.value = doc.background_place === "panel" ? "panel" : "screen";
+      placeRow.style.display = has ? "flex" : "none";
+      frame.style.backgroundImage = has ? `url("${fileUrl(doc.background)}?v=${stamp || Date.now()}")` : "none";
+      frame.textContent = has ? "" : "No picture: the Episode screen background choice shows";
+      remove.style.display = has ? "" : "none";
+      note.textContent = !has ? "" : (place.value === "panel"
+        ? "Shown behind the story's panel: the Episode screen background choice stays as the game draws it, and only its far background is your picture. With no background choice (none), or one with no far background (Isle of Madness), it fills the screen."
+        : "Fills the whole screen behind the episode list, as here, in place of the Episode screen background choice.")
+        + " TESL: Everlasting versions without story backgrounds show the Episode screen background choice instead.";
+    };
+    const keep = r => {   // the server already saved it: keep the editor and its saved copy in step
+      if (r.background) doc.background = loaded.story.background = r.background;
+      else { delete doc.background; delete loaded.story.background; delete doc.background_place; delete loaded.story.background_place; }
+      show();
+    };
+    const up = h("input", { type: "file", accept: ".png,.jpg,.jpeg", class: "hidden" });
+    up.onchange = async () => {
+      const f = up.files[0]; if (!f) return; up.value = "";
+      const path = await act(() => upload(f));
+      const r = await act(() => api(`/api/mods/${state.mod}/stories/${doc.slug}/background`, { method: "POST", body: { file: path } }), "Background saved");
+      keep(r);
+      if ((r.warnings || []).length) toast(r.warnings.join("; "));
+    };
+    remove.onclick = async () => {
+      if (!confirm("Remove this picture? The Episode screen background choice shows again. (Undo brings the picture back.)")) return;
+      keep(await act(() => api(`/api/mods/${state.mod}/stories/${doc.slug}/background`, { method: "DELETE" }), "Background removed"));
+    };
+    show(1);
+    return h("div", {}, frame, h("div", { class: "toolbar", style: "margin-top:6px" }, h("button", { onclick: () => up.click() }, "Upload…"), remove, up), placeRow, note);
+  }
+
   function voiceInput(value, onChange) {
     const choice = h("select", {}, h("option", { value: "" }, "(no voice)"), files.voices.map(f => h("option", { value: f }, f)));
     choice.value = value || "";
@@ -2125,6 +2412,7 @@ async function storyEditor(editor, slug) {
       pane.append(h("div", { class: "panel" }, h("h3", {}, "Story"),
         h("div", { class: "row" }, field("Name", txt(doc, "name", "Story name")), field("Look of", template), field("Episode screen background", skin)),
         field("Description", txt(doc, "description", "Shown on the story picker", true)),
+        field("Your own episode screen picture", backgroundInput(), "16:9 works best (1920 x 1080). Other shapes are cut to fit, from the middle. It fills the whole screen in place of the Episode screen background choice, or goes behind the story's panel so that background choice stays around it. A story with no background choice (none), or one with no far background (Isle of Madness), always fills the screen."),
         (() => { const m = h("input", { type: "checkbox" }); m.checked = doc.master !== false; m.onchange = () => { doc.master = m.checked ? undefined : false; };
           return h("label", { style: "display:flex;gap:6px;align-items:center;margin-bottom:12px" }, m, "Master difficulty (unlocked after Normal; each battle gets a harder version)"); })(),
         h("div", { class: "row" },

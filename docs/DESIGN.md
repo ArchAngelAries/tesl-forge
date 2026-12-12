@@ -1,6 +1,6 @@
 # TESL Forge — design
 
-Names (owner, 2026-11-04): the modding suite is **TESL Forge**; the offline revival mod is **TESL: Everlasting**
+Names (decided 2026-11-04): the modding suite is **TESL Forge**; the offline revival mod is **TESL: Everlasting**
 ("The Elder Scrolls: Legends — Everlasting"). Folder names (TESL-Modding-Suite, offline-engine) are unchanged.
 
 Status (1.0.0, 2026-11-11): every milestone below is done and shipped in TESL Forge 1.0.0. This page keeps the design

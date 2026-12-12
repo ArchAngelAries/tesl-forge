@@ -173,6 +173,9 @@ label { display: block; color: var(--muted); font-size: 0.857rem; margin: 0 0 4p
 #toast { position: fixed; bottom: 22px; right: 22px; display: flex; flex-direction: column; gap: 8px; z-index: 20; }
 #toast div { background: var(--panel2); border: 1px solid var(--line); border-left: 4px solid var(--green); padding: 10px 14px; border-radius: 8px; box-shadow: var(--shadow); max-width: 420px; }
 #toast div.err { border-left-color: var(--red); }
+.folder-report { margin: 0 0 12px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 8px; display: flex; flex-direction: column; gap: 4px; }
+.folder-report .ok { color: var(--green); }
+.folder-report .err { color: var(--red); }
 #modal { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: grid; place-items: center; z-index: 10; }
 .modal-box { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 22px; width: min(520px, 92vw); box-shadow: var(--shadow); }
 .compare { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }

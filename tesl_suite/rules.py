@@ -70,6 +70,10 @@ TRIGGER_LABEL = {"Summon": "Summon", "LastGasp": "Last Gasp", "Deathrattle": "La
 VALUE_LABEL = {"HealthLoss": "Damage", "HealthGain": "Healing", "NumTokens": "How many", "NumCards": "How many cards", "Value": "Amount",
                "StackCount": "Times applied"}
 STAT_LABEL = {"Attack": "Power change", "MaxHealth": "Health change", "ManaCost": "Cost change", "Health": "Health change"}
+# FRG-40: a requirement's count ("if you played four cards this turn": Namira's Shrine) is a plain number beside a comparison
+COMPARE_WORDS = {"GreaterThanOrEqualTo": "at least", "GreaterThan": "more than", "LessThanOrEqualTo": "at most",
+                 "LessThan": "fewer than", "EqualTo": "exactly"}
+NUMBER_WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"]
 
 
 def _walk(o, path, out, attr_name=None):
@@ -78,6 +82,10 @@ def _walk(o, path, out, attr_name=None):
             if not any("Weight" in str(p) for p in path):
                 label = VALUE_LABEL.get(str(path[-1]), str(path[-1])) if path else "Amount"
                 out.append({"path": path + ["ConstantValue"], "value": o["ConstantValue"], "label": label, "type": "number"})
+        cmp = next((o[k] for k in ("Count_Is", "Is", "Check") if o.get(k) in COMPARE_WORDS), None)
+        if (cmp and isinstance(o.get("Value"), int) and not isinstance(o["Value"], bool) and o["Value"]
+                and any("Requirement" in str(p) for p in path) and not any("Weight" in str(p) for p in path)):
+            out.append({"path": path + ["Value"], "value": o["Value"], "label": f"Count needed ({COMPARE_WORDS[cmp]})", "type": "number"})
         if "AttributeModifications" in o and isinstance(o["AttributeModifications"], list):
             for i, m in enumerate(o["AttributeModifications"]):
                 if isinstance(m, dict) and isinstance(m.get("Value"), (int, float)) and not isinstance(m.get("Value"), bool):
@@ -351,8 +359,11 @@ def _retext(text: str, changes: list[tuple], notes: list, label: str) -> str:
                 text = STAT_PAIR.sub(lambda m: (_signed(new) + "/" + m.group(3) + m.group(4)) if side == 0 else (m.group(1) + m.group(2) + "/" + _signed(new)), text)
                 continue
         pat = re.compile(r"(?<![\d\w/])(?<!/[+-])" + re.escape(str(abs(old))) + r"(?![\d\w/])")   # never a side of "+P/+H"
+        word = re.compile(r"\b" + NUMBER_WORDS[abs(old)] + r"\b", re.I) if abs(old) < len(NUMBER_WORDS) and abs(new) < len(NUMBER_WORDS) else None
         if len(pat.findall(text)) == 1:
             text = pat.sub(str(abs(new)), text)
+        elif not pat.findall(text) and word and len(word.findall(text)) == 1:   # "four cards" (FRG-40)
+            text = word.sub(lambda m: NUMBER_WORDS[abs(new)].capitalize() if m.group(0)[0].isupper() else NUMBER_WORDS[abs(new)], text)
         else:
             notes.append(f"{label}: {what} changed {old} -> {new}; update the card text to match")
     return text
@@ -445,6 +456,10 @@ def compose(card: dict, abilities: list[dict], keywords: dict | None, find) -> d
             fx += [r for r in donor.get("CardFxRelations") or [] if r not in fx]
             refs += [r for r in donor.get("CardReferences") or [] if r not in refs]
             mech += [m for m in donor.get("MechanicsEntries") or [] if m.get("MechanicType") not in [x.get("MechanicType") for x in mech]]
+            # FRG-38: text the game fills from these rules (Hannibal Traven lists his learned actions by a tag)
+            dyn = card.setdefault("DynamicTextAssignments", [])
+            dyn += [copy.deepcopy(a) for a in donor.get("DynamicTextAssignments") or []
+                    if a.get("Tag") not in [x.get("Tag") for x in dyn]]
             t = re.sub(r"\s+", " ", donor.get("Description") or "").strip()
             if donor.get("Name") and card.get("Name"):
                 t = t.replace(donor["Name"], card["Name"])      # "When Fiery Imp attacks" -> the new card's name

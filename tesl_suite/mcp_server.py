@@ -28,6 +28,44 @@ def _s(desc, **props):
             "description": desc}
 
 
+def _card_premium(a: dict) -> dict:
+    from pathlib import Path
+    from . import premium as pr
+    g, mod, card = api._game(), a["mod"], a["card"]
+    notes = []
+    if a.get("default") is True:
+        pr.set_premium(g, mod, card, default=True)
+    if a.get("mask"):
+        notes = pr.import_mask(g, mod, card, a["mask"]).get("notes", [])
+    if a.get("no_mask") is True:
+        pr.remove_mask(g, mod, card)
+    for k, v in (a.get("textures") or {}).items():
+        if v:
+            pr.import_texture(g, mod, card, k, v)
+        else:
+            pr.remove_texture(g, mod, card, k)
+    for k, v in (a.get("tiling") or {}).items():
+        pr.set_tiling(g, mod, card, k, v)
+    if a.get("preset") is not None or a.get("strengths") or "off" in a:
+        preset = a.get("preset")
+        pr.set_premium(g, mod, card, None if preset is None else ("" if str(preset).lower() == "default" else preset),
+                       a.get("strengths") or None, a.get("off") if "off" in a else None)
+    out = pr.get(g, mod, card)
+    out["notes"] = notes
+    if a.get("guide"):
+        out["guide"] = str(pr.guide(g, mod, card, out=Path(a["guide"])))
+    if a.get("preset_pictures"):
+        dest = Path(a["preset_pictures"])
+        dest.mkdir(parents=True, exist_ok=True)
+        out["preset_pictures"] = {}
+        for k, v in pr.preset_slots(g, out["preset"]).items():
+            if v["file"]:
+                f = dest / f"{out['card']}-{k}-start.png"
+                f.write_bytes(Path(v["file"]).read_bytes())
+                out["preset_pictures"][k] = {"file": str(f), "tiling": v["tiling"]}
+    return out
+
+
 TOOLS = {
     "suite_info": (_s("Where the game, the suite workspace and the mods folder are."), lambda a: api.info()),
     "list_mods": (_s("All mods with card/deck counts and whether each is enabled."), lambda a: {"mods": mods.list_mods()}),
@@ -44,7 +82,7 @@ TOOLS = {
                            force=("boolean", "enable even if compatibility checks would skip it")),
                         lambda a: mods.set_enabled(a["mod"], bool(a["enabled"]), bool(a.get("force")))),
     "edit_item": (_s("Edit an existing item in place (its id and slug stay; only the given fields change). kind: card {name, cost, attack, health, "
-                     "text, rarity, unique, art (image path), rules_from, abilities, keywords} | deck {name, cards_spec (list or 'A x3; B x2' - use ; or a list for names with commas), art_card, "
+                     "text, rarity, unique, art (image path), rules_from, abilities, keywords, attributes (one to three of Strength, Intelligence, Willpower, Agility, Endurance, or 'neutral'), types (a creature's types, up to two, or 'none')} | deck {name, cards_spec (list or 'A x3; B x2' - use ; or a list for names with commas), art_card, "
                      "description} | avatar {name, image, head, voice} | cardback {name, image, price, unlock} | board {name, image, base, mode} | "
                      "track {name, file, contexts, mode, volume}.", mod=("string", "mod id", True), kind=("string", "card|deck|avatar|cardback|board|track", True),
                      item=("string", "slug, name or card id", True), fields=("object", "fields to change", True)),
@@ -86,10 +124,12 @@ TOOLS = {
                     text=("string", "card text (only to reword; normally the rules' own text)"), art=("string", "path to a square image"),
                     rules_from=("string", "card whose rules to copy"), no_rules=("boolean", "vanilla card"), unique=("boolean", "one copy per deck"),
                     abilities=("array", "rule editor: [{card, ability: 'triggered:0'|'play:0'|'aura:0'|'activated:0'|'attr:NumAttacksPerTurn', params: {path: value}}]; a card parameter may be 'self' (this card) (see card_abilities)"),
-                    keywords=("object", "rule editor: {Guard: true, Charge: true, Rally: 1, ...}")),
+                    keywords=("object", "rule editor: {Guard: true, Charge: true, Rally: 1, ...}"),
+                    attributes=("array", "the card's own attributes instead of the template's: one to three of Strength, Intelligence, Willpower, Agility, Endurance; ['Neutral'] for a neutral card"),
+                    types=("array", "a creature's own creature types instead of the template's, up to two (e.g. ['Dark Elf']); [] for none")),
                  lambda a: mods.new_card(api._game(), a["mod"], a["name"], a["template"], a.get("cost"), a.get("attack"), a.get("health"),
                                          a.get("text"), a.get("rarity"), a.get("art"), a.get("rules_from"), bool(a.get("no_rules")), a.get("unique"),
-                                         a.get("abilities"), a.get("keywords"))),
+                                         a.get("abilities"), a.get("keywords"), a.get("attributes"), a.get("types"))),
     "card_abilities": (_s("A card's abilities (ids for new_card abilities) with their editable parameters (amounts, card references) and keywords.",
                           card=("string", "card name or id", True)), lambda a: api.card_abilities(a["card"])),
     "new_deck": (_s("Create a premade deck. Game rules: 50-70 cards (75-100 with three attributes), at most 3 copies.",
@@ -135,6 +175,24 @@ TOOLS = {
                        volume_db=("number", "dB after levelling to the game's card voices (-12..12; + louder)"), level=("boolean", "false keeps the file's own loudness")),
                     lambda a: __import__("tesl_suite.sounds", fromlist=["card_voice"]).card_voice(a["mod"], a["card"], a["line"], a["file"],
                         float(a.get("volume_db") or 0.0), a.get("level", True) is not False)),
+    "premium_presets": (_s("Premium looks a mod card can use (the moving face of premium copies), grouped by effect. Only names that load in the game "
+                           "are listed. Also returns what each mask channel does and the strength controls.", q=("string", "filter by name or group")),
+                        lambda a: __import__("tesl_suite.premium", fromlist=["presets"]).presets(api._game(), a.get("q") or None)),
+    "card_premium": (_s("Show or change a mod card's premium look. preset: an original card's name from premium_presets ('default' = Cartel Arcanist). "
+                        "mask: a PNG painted over the card's art (red = the art ripples, green = colour glow, blue = drifting overlay, alpha = light and "
+                        "sparkles; only the window the card shows matters: see windows in the result). no_mask: back to the soft default mask. "
+                        "strengths: {speed, ripple, glow, light} as multiples of the preset's own values (1 = unchanged). off: premium copies keep the "
+                        "normal face. default: remove the premium block. guide: write a PNG with the windows and mask channels drawn over the art. "
+                        "textures: your own moving pictures {overlay, light, pan, ripple: PNG path, or '' for the preset's}; each must be square, a power of two "
+                        "(16-2048) and tileable, the overlay with transparency; ripple is a red/green flow map around mid grey, not a picture. tiling: "
+                        "{slot: [across, down] or [across, down, offset x, offset y], or null for the preset's}. preset_pictures: a folder to save the "
+                        "preset's own pictures in, as starting points. No frame-by-frame animation: each picture scrolls, swirls or spins as a whole.",
+                        mod=("string", "mod id", True), card=("string", "mod card name or slug", True), preset=("string", "original card name"),
+                        mask=("string", "path to a mask PNG"), no_mask=("boolean", "use the default mask"), strengths=("object", "{speed, ripple, glow, light}"),
+                        off=("boolean", "true: normal face on premium copies; false: premium look"), default=("boolean", "remove the premium block"),
+                        guide=("string", "path for a guide PNG"), textures=("object", "{overlay|light|pan|ripple: PNG path or ''}"),
+                        tiling=("object", "{slot: [x, y] | [x, y, ox, oy] | null}"), preset_pictures=("string", "folder for the preset's pictures")),
+                     lambda a: _card_premium(a)),
     "reframe_old_cards": (_s("Only for TESL: Everlasting older than 1.0.10 (1.0.10 fits the board itself): cards with Forge's standard art frame get art a creature on the board shows without a stretched top row "
                              "(the art looks about 8% larger in hand). Counts only unless apply is true; undo with restore_old_frames.",
                              mod=("string", "mod id", True), apply=("boolean", "true changes the cards")),
@@ -307,6 +365,17 @@ TOOLS = {
     "add_story_file": (_s("Copy an image (PNG/JPG) or voice line (WAV/OGG; MP3/FLAC/M4A converted) into a story's folder; then name it in the story.",
                           mod=("string", "mod id", True), story=("string", "story slug", True), file=("string", "path on this computer", True), name=("string", "file name")),
                        lambda a: __import__("tesl_suite.stories", fromlist=["add_file"]).add_file(a["mod"], a["story"], a["file"], a.get("name"))),
+    "story_background": (_s("A story's own picture behind its episode screen (TESL: Everlasting with story backgrounds; older versions show the skin). "
+                            "image: a PNG/JPG on this computer, centre-cropped to 16:9 and saved at 1920 x 1080 (at least 640 x 360; warnings say what was cut). "
+                            "remove: true goes back to the skin's art. place: screen (fills the whole screen, default) or panel (behind the story's "
+                            "panel: the skin stays and only its far background is the picture; a story without a skin, or with one that has no far background such as Isle of Madness, always fills the screen). "
+                            "None of these: what it has now.",
+                            mod=("string", "mod id", True), story=("string", "story slug", True), image=("string", "picture path"), remove=("boolean", "remove it"),
+                            place=("string", "screen or panel")),
+                         lambda a: (lambda s: s.remove_background(a["mod"], a["story"]) if a.get("remove") else
+                                    {**(s.set_background(a["mod"], a["story"], a["image"]) if a.get("image") else s.background_info(a["mod"], a["story"])),
+                                     **(s.set_background_place(a["mod"], a["story"], a["place"]) if a.get("place") else {})}
+                                    )(__import__("tesl_suite.stories", fromlist=["set_background"]))),
     "board_map": (_s("What can be edited on a game board (Original, IsleOfMadness, AllianceWar, Elsweyr, RealmsOfOblivion): objects with paths and a spot "
                      "on the board picture (x, y 0..1), lights, particle effects, animations, textures.", base=("string", "board", True)),
                   lambda a: __import__("tesl_suite.board_edit", fromlist=["board_map"]).board_map(a["base"])),

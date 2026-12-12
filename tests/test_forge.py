@@ -518,8 +518,8 @@ class KeywordChanges(unittest.TestCase):
             self.assertEqual(pick(), trainer, "never the voice's card")
 
 
-class OwnerHandsOn(unittest.TestCase):
-    """What the owner's hands-on found in 1.0.4: FRG-19 (no card data in the installed app) and FRG-20 (Open over Export)."""
+class HandsOn104(unittest.TestCase):
+    """What a hands-on check of 1.0.4 found: FRG-19 (no card data in the installed app) and FRG-20 (Open over Export)."""
 
     def test_card_data_comes_from_the_plugin_or_the_development_pointer(self):
         from tesl_suite import game
@@ -560,12 +560,12 @@ class OwnerHandsOn(unittest.TestCase):
                     call()
                 message = str(caught.exception)
                 self.assertIn(str(root / "BepInEx" / "plugins" / "TESLOffline" / "data"), message)
-                self.assertIn("install TESL: Everlasting in that game folder", message)
+                self.assertIn("install TESL: Everlasting in that game folder", message)   # a folder given with --game: only that one
                 self.assertIn("Settings > Extra game folders", message)
                 self.assertNotIn("original-rules", message, "plain words, not a file inside the data folder")
 
     def test_uses_the_game_folder_that_has_everlasting(self):
-        """The owner's case: a plain Steam copy is found first, and a second copy with Everlasting is an extra folder."""
+        """A player's setup: a plain Steam copy is found first, and a second copy with Everlasting is an extra folder."""
         from tesl_suite import game
         rel = Path("BepInEx") / "plugins" / "TESLOffline" / "data" / "original-rules" / "card-rule-graphs.jsonl.gz"
         with tempfile.TemporaryDirectory() as tmp:
@@ -637,8 +637,8 @@ class OwnerHandsOn(unittest.TestCase):
         self.assertEqual(len(re.sub(r"\([^)]*\)", "", columns).split()), items, "fewer columns than items puts Open on top of Export")
 
 
-class OwnerHandsOn105(unittest.TestCase):
-    """The owner's second 1.0.5 hands-on: FRG-23 Browse, FRG-24 Delete permanently, FRG-25 the unsaved-changes banner."""
+class HandsOn105(unittest.TestCase):
+    """The second hands-on check of 1.0.5: FRG-23 Browse, FRG-24 Delete permanently, FRG-25 the unsaved-changes banner."""
 
     def test_browse_opens_the_folder_picker_only_in_the_app_window(self):
         from tesl_suite import window
@@ -749,7 +749,7 @@ class OwnerHandsOn105(unittest.TestCase):
         self.assertIn('"delete_mod_permanently"', (root / "mcp_server.py").read_text(encoding="utf-8"))
 
     def test_uninstaller_asks_before_removing_the_forge_data(self):
-        """The owner's choice at uninstall: keep (the default) or remove Documents\\TESL Forge. Read from the script: the
+        """The user's choice at uninstall: keep (the default) or remove Documents\\TESL Forge. Read from the script: the
         real uninstaller isn't run here."""
         iss = (Path(__file__).resolve().parents[1] / "tools" / "installer" / "tesl-forge.iss").read_text(encoding="utf-8")
         code = iss[iss.index("[Code]"):]
@@ -804,7 +804,7 @@ class OwnerHandsOn105(unittest.TestCase):
 
 
 class InstallAgain(unittest.TestCase):
-    """FRG-27: installing a mod whose id is already there never leaves two installed copies (owner, 1.0.5 hands-on)."""
+    """FRG-27: installing a mod whose id is already there never leaves two installed copies (1.0.5 hands-on check)."""
     CODE = r"""
 import json, shutil, sys, zipfile
 from pathlib import Path
@@ -2033,6 +2033,288 @@ class CardPicksItself(unittest.TestCase):
             self.assertEqual(self._refs(later), [later["ResourceId"]["Id"]], "Edit")
 
 
+def api_settings_get() -> dict:
+    """GET /api/settings through the app's own handler (what the Settings page reads)."""
+    from tesl_suite import api
+    server = ThreadingHTTPServer(("127.0.0.1", 0), api.Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        return json.loads(urllib.request.urlopen(f"http://127.0.0.1:{server.server_port}/api/settings", timeout=30).read())
+    finally:
+        server.shutdown(); server.server_close()
+
+
+class GameFolderGiven(unittest.TestCase):
+    """FRG-42: a game folder entered as its _Data folder, a folder inside it or its .exe (also under Extra Steam folders)
+    is used as its game folder, also from settings saved before; Save says per folder what Forge found; the card data
+    message names every game folder. Runs with an empty APPDATA (no TESL: Everlasting development pointer)."""
+
+    def setUp(self):
+        from tesl_suite import game as g
+        self.g = g
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.saved = settings.path().read_bytes() if settings.path().is_file() else None
+        self.addCleanup(self._restore)
+        env = mock.patch.dict(os.environ, {"APPDATA": str(self.tmp / "appdata")})
+        env.start(); self.addCleanup(env.stop)
+        libs = mock.patch.object(g, "_steam_libraries", lambda: [])   # this computer's Steam game plays no part
+        libs.start(); self.addCleanup(libs.stop)
+        os.environ.pop("TESL_GAME_DIR", None)
+        (self.tmp / "appdata").mkdir()
+        self.ever = self._game("with", plugin=True)       # a TESL game with TESL: Everlasting
+        self.plain = self._game("without", plugin=False)  # a TESL game without it
+        (self.tmp / "nothing").mkdir()
+
+    def _restore(self):
+        if self.saved is None:
+            settings.path().unlink(missing_ok=True)
+        else:
+            settings.path().write_bytes(self.saved)
+
+    def _game(self, name, plugin):
+        root = self.tmp / name / "The Elder Scrolls Legends"
+        (root / "The Elder Scrolls Legends_Data" / "StreamingAssets").mkdir(parents=True)
+        (root / "The Elder Scrolls Legends.exe").write_bytes(b"")
+        if plugin:
+            rules = root / "BepInEx" / "plugins" / "TESLOffline" / "data" / "original-rules" / "card-rule-graphs.jsonl.gz"
+            rules.parent.mkdir(parents=True)
+            rules.write_bytes(b"")
+        return root
+
+    def test_folder_forms_give_the_game_folder(self):
+        data = self.ever / "The Elder Scrolls Legends_Data"
+        for given in (self.ever, data, data / "StreamingAssets", self.ever / "The Elder Scrolls Legends.exe", self.ever.parent):
+            self.assertEqual(self.g.game_root_of(str(given)), self.ever, given)
+        self.assertEqual(self.g.game_root_of(str(self.tmp / "nothing")), self.tmp / "nothing")
+
+    def test_settings_saved_before_the_fix_work(self):
+        settings.path().parent.mkdir(parents=True, exist_ok=True)
+        d = str(self.ever / "The Elder Scrolls Legends_Data")
+        settings.path().write_text(json.dumps({"game_dirs": [d], "steam_dirs": [d]}), encoding="utf-8")   # as reported
+        found = self.g.find_install()
+        self.assertEqual(Path(found.root), self.ever)
+        self.assertTrue(self.g.card_data(found).endswith("card-rule-graphs.jsonl.gz"))
+        settings.path().write_text(json.dumps({"game_dirs": [], "steam_dirs": [d]}), encoding="utf-8")       # Steam field only
+        self.assertEqual(Path(self.g.find_install().root), self.ever)
+
+    def test_save_keeps_the_game_folder_and_says_what_it_found(self):
+        from tesl_suite import api
+        d = str(self.ever / "The Elder Scrolls Legends_Data")
+        r = api.save_settings({"game_dirs": [d, str(self.plain), str(self.tmp / "nothing")], "steam_dirs": [d, str(self.tmp / "nothing")]})
+        self.assertEqual([Path(x) for x in r["game_dirs"]], [self.ever, self.plain, self.tmp / "nothing"])
+        self.assertEqual(r["steam_dirs"], [str(self.tmp / "nothing")])
+        kinds = [(f["kind"], f["message"]) for f in r["folders"]]
+        self.assertEqual([f["ok"] for f in r["folders"]], [True, False, False, True, False])
+        self.assertEqual([k for k, _ in kinds], ["everlasting", "game", "none", "everlasting", "none"])
+        self.assertIn("a TESL game with TESL: Everlasting (used as the game folder", kinds[0][1])
+        self.assertIn("without TESL: Everlasting", kinds[1][1])
+        self.assertIn("no TESL game there", kinds[2][1])
+        self.assertIn("not a Steam folder, so Forge uses it as a game folder", kinds[3][1])
+        self.assertIn("not a Steam folder (no steamapps\\libraryfolders.vdf)", kinds[4][1])
+        steam = self.tmp / "steamlib"
+        (steam / "steamapps").mkdir(parents=True)
+        self.assertEqual(settings.folder_report({"steam_dirs": [str(steam)]})[0]["kind"], "none", "no vdf: Steam lookup skips it")
+        (steam / "steamapps" / "libraryfolders.vdf").write_text("\"libraryfolders\" {}", encoding="utf-8")
+        f = settings.folder_report({"steam_dirs": [str(steam)]})[0]
+        self.assertEqual((f["kind"], f["ok"]), ("steam", False)); self.assertIn("without The Elder Scrolls Legends", f["message"])
+        half = self.tmp / "half" / "The Elder Scrolls Legends"
+        (half / "The Elder Scrolls Legends_Data").mkdir(parents=True)
+        f = settings.folder_report({"game_dirs": [str(half)]})[0]
+        self.assertEqual((f["kind"], f["ok"]), ("none", False)); self.assertIn("without its StreamingAssets", f["message"])
+        self.assertEqual([f["ok"] for f in api_settings_get()["folders"]], [True, False, False, False])   # 3 game + 1 Steam saved
+
+    def test_card_data_message_names_every_game_folder(self):
+        settings.save({"game_dirs": [str(self.plain / "The Elder Scrolls Legends_Data"), str(self.tmp / "nothing")], "steam_dirs": []})
+        other = self._game("other", plugin=False)
+        settings.save({"game_dirs": [str(self.plain), str(other)]})
+        inst = self.g._install_at(self.plain)
+        with self.assertRaises(FileNotFoundError) as e:
+            self.g.card_data(inst)
+        msg = str(e.exception)
+        self.assertIn(str(self.plain), msg); self.assertIn(str(other), msg)
+        self.assertIn("Settings > Extra game folders", msg)
+        lone = self._game("lone", plugin=False)   # named with --game, not in the lookup: only that folder
+        with self.assertRaises(FileNotFoundError) as e:
+            self.g.card_data(self.g.find_install(str(lone)))
+        self.assertIn(str(lone), str(e.exception)); self.assertNotIn(str(other), str(e.exception))
+
+
+class TextNamesItself(unittest.TestCase):
+    """FRG-41: text kept from the template (or from "rules from") names the new card where it named that card;
+    older cards are reported by check and fixed when saved."""
+
+    @needs_game
+    def test_new_cards_name_themselves(self):
+        with TempMod(copy=False) as mid:
+            mods.new_card(GAME, mid, "Twin Hunter", "Fiery Imp")
+            t = KeywordChanges._card(mid, "Twin Hunter")["Description"]
+            self.assertIn("When Twin Hunter attacks", t); self.assertNotIn("Fiery Imp", t)
+            mods.new_card(GAME, mid, "Borrowed Heat", "Renowned Legate", rules_from="Fiery Imp")
+            self.assertIn("When Borrowed Heat attacks", KeywordChanges._card(mid, "Borrowed Heat")["Description"])
+            self.assertEqual(mods.validate(GAME, mid)["errors"], [])
+            self.assertFalse([w for w in mods.validate(GAME, mid)["warnings"] if "still names" in w])
+
+    @needs_game
+    def test_rules_that_use_the_card_itself_keep_its_name(self):
+        o = mods._original_cards(GAME)
+        src = next(c for c in o.values() if c.get("Production") and c.get("Definition") == "Creature" and c.get("Name")
+                   and c["Name"] in (c.get("Description") or "") and mods._rules_name_card(c, c))
+        with TempMod(copy=False) as mid:
+            out = mods.new_card(GAME, mid, "Some Copy", str(src["ResourceId"]["Id"]))
+            self.assertEqual(KeywordChanges._card(mid, "Some Copy")["Description"], src["Description"])
+            self.assertTrue(any("rules use" in n for n in out["card"]["notes"]), out["card"]["notes"])
+
+    @needs_game
+    def test_older_cards_reported_then_fixed_by_a_save(self):
+        from tesl_suite import edits
+        with TempMod(copy=False) as mid:
+            mods.new_card(GAME, mid, "Old Hunter", "Fiery Imp")
+            path = mods.mod_dir(mid) / "cards" / "old-hunter.json"
+            c = json.loads(path.read_text(encoding="utf-8"))
+            c["Description"] = mods.find_card(GAME, "Fiery Imp")["Description"]     # as Forge before 1.0.9 kept it
+            path.write_text(json.dumps(c), encoding="utf-8")
+            self.assertTrue([w for w in mods.validate(GAME, mid)["warnings"] if "still names Fiery Imp" in w])
+            r = edits.edit(GAME, mid, "card", "old-hunter", {"cost": 2})
+            self.assertTrue(any("now names Old Hunter" in n for n in r["card"]["notes"]), r)
+            self.assertIn("When Old Hunter attacks", KeywordChanges._card(mid, "Old Hunter")["Description"])
+            self.assertFalse([w for w in mods.validate(GAME, mid)["warnings"] if "still names" in w])
+            edits.edit(GAME, mid, "card", "old-hunter", {"name": "New Hunter"})
+            self.assertIn("When New Hunter attacks", KeywordChanges._card(mid, "New Hunter")["Description"])
+            edits.edit(GAME, mid, "card", "old-hunter", {"text": "Fiery Imp is my friend."})
+            edits.edit(GAME, mid, "card", "old-hunter", {"cost": 3})
+            self.assertEqual(KeywordChanges._card(mid, "New Hunter")["Description"], "Fiery Imp is my friend.", "own words are kept")
+
+
+class AttributesAndTypes(unittest.TestCase):
+    """FRG-39: a new or edited card's own attributes and creature types, within the game's own lists and limits."""
+
+    @needs_game
+    def test_new_card_with_own_attributes_and_types(self):
+        with TempMod(copy=False) as mid:
+            out = mods.new_card(GAME, mid, "Night Hunter", "Fiery Imp", attributes=["willpower", "Strength"], types="Dark Elf, vampire")
+            c = KeywordChanges._card(mid, "Night Hunter")
+            self.assertEqual(c["Subtypes"][:6], ["Strength", "Willpower", "Dark_Elf", "Vampire", "MonsterHunterTarget", "Undead"])
+            template = [s for s in mods.find_card(GAME, "Fiery Imp")["Subtypes"] if s in mods.CREATURE_TYPES + mods.ATTRIBUTES]
+            self.assertFalse(set(template) - {"Strength"} & set(c["Subtypes"]), "the template's own type and attribute are gone")
+            self.assertTrue(any("undead" in n for n in out["card"]["notes"]), out["card"]["notes"])
+            self.assertFalse([x for x in mods.deck_rules([(c, 50)]) if "attribute" in x], "two attributes are a normal deck")
+            mods.new_card(GAME, mid, "Plain One", "Fiery Imp", attributes="neutral")
+            p = KeywordChanges._card(mid, "Plain One")
+            self.assertIn("Neutral", p["Subtypes"])
+            self.assertFalse([s for s in p["Subtypes"] if s in mods.ATTRIBUTES])
+            out = mods.new_card(GAME, mid, "Three Way", "Fiery Imp", attributes="Strength,Agility,Endurance")
+            self.assertTrue(any("75-100" in n for n in out["card"]["notes"]))
+            three = KeywordChanges._card(mid, "Three Way")
+            self.assertTrue(any("75-100" in x for x in mods.deck_rules([(three, 50)])), "deck building counts the chosen attributes")
+            plain = mods.new_card(GAME, mid, "Same As Template", "Fiery Imp")
+            self.assertEqual(KeywordChanges._card(mid, "Same As Template")["Subtypes"], mods.find_card(GAME, "Fiery Imp")["Subtypes"])
+
+    @needs_game
+    def test_refused_choices_write_nothing(self):
+        with TempMod(copy=False) as mid:
+            for kw, why in (({"attributes": "Strength,Agility,Endurance,Willpower"}, "at most three"),
+                            ({"attributes": "Neutral,Strength"}, "not both"),
+                            ({"attributes": "Luck"}, "unknown attribute"),
+                            ({"types": "Dark Elf,Nord,Orc"}, "at most 2"),
+                            ({"types": "Hobbit"}, "unknown creature type")):
+                with self.assertRaisesRegex(ValueError, why):
+                    mods.new_card(GAME, mid, "Bad Card", "Fiery Imp", **kw)
+            with self.assertRaisesRegex(ValueError, "only creatures"):
+                mods.new_card(GAME, mid, "Bad Card", "Fireball", types="Nord")
+            self.assertEqual(mods.mod_cards(mid), [])
+
+    @needs_game
+    def test_edit_changes_them_and_keeps_other_subtypes(self):
+        from tesl_suite import edits
+        with TempMod(copy=False) as mid:
+            mods.new_card(GAME, mid, "Changer", "Fiery Imp", types="Skeleton")
+            c = KeywordChanges._card(mid, "Changer")
+            self.assertIn("Undead", c["Subtypes"])
+            others = [s for s in c["Subtypes"] if s not in mods.CREATURE_TYPES + mods.TYPE_CATEGORIES + mods.ATTRIBUTES + ("Neutral",)]
+            r = edits.edit(GAME, mid, "card", "changer", {"attributes": "Agility", "types": "Nord"})
+            c = KeywordChanges._card(mid, "Changer")
+            self.assertEqual(c["Subtypes"], ["Agility", "Nord"] + others, r)
+            edits.edit(GAME, mid, "card", "changer", {"types": "none"})
+            self.assertEqual(KeywordChanges._card(mid, "Changer")["Subtypes"], ["Agility"] + others)
+            edits.edit(GAME, mid, "card", "changer", {"cost": 4})
+            self.assertEqual(KeywordChanges._card(mid, "Changer")["Subtypes"], ["Agility"] + others, "other edits leave them alone")
+
+    def test_command_line_agent_tools_and_builder_offer_them(self):
+        from tesl_suite import mcp_server
+        props = mcp_server.TOOLS["new_card"][0]["inputSchema"]["properties"] if "inputSchema" in mcp_server.TOOLS["new_card"][0] \
+            else json.dumps(mcp_server.TOOLS["new_card"][0])
+        self.assertIn("attributes", str(props)); self.assertIn("types", str(props))
+        self.assertIn("attributes (one to three", json.dumps(mcp_server.TOOLS["edit_item"][0]))
+        cli = (Path(__file__).resolve().parents[1] / "tesl_suite" / "cli.py").read_text(encoding="utf-8")
+        self.assertIn('cn.add_argument("--attributes"', cli); self.assertIn('cn.add_argument("--types"', cli)
+        js = (Path(__file__).resolve().parents[1] / "tesl_suite" / "web" / "app.js").read_text(encoding="utf-8")
+        for s in ("subtypeBody(body)", "showSubtypes(c.subtypes, c.type)", 'body.attributes = on.length ? on : ["Neutral"]'):
+            self.assertIn(s, js)
+        self.assertEqual(len(mods.CREATURE_TYPES), 69)
+
+
+class RequirementCounts(unittest.TestCase):
+    """FRG-40: a requirement's count is an editable value (Namira's Shrine: "if you played four cards this turn"),
+    and the card text follows it, number words included."""
+
+    @needs_game
+    def test_namiras_shrine_count_is_offered_and_followed_by_the_text(self):
+        from tesl_suite import rules
+        donor = mods.find_card(GAME, "Namira's Shrine")
+        ab = rules.abilities_of(donor)[0]
+        counts = [p for p in ab["params"] if p["label"].startswith("Count needed")]
+        self.assertEqual([(p["value"], p["label"]) for p in counts], [(4, "Count needed (at least)")])
+        key = ".".join(map(str, counts[0]["path"]))
+        with TempMod(copy=False) as mid:
+            out = mods.new_card(GAME, mid, "Three Shrine", "Namira's Shrine",
+                                abilities=[{"card": "Namira's Shrine", "ability": ab["id"], "params": {key: 3}}])
+            c = KeywordChanges._card(mid, "Three Shrine")
+            req = c["TriggeredEffects"][0]["TriggerPlayerRequirements"][0]["Conditional"]
+            self.assertEqual((req["Count_Is"], req["Value"]), ("GreaterThanOrEqualTo", 3))
+            self.assertIn("if you played three cards this turn", c["Description"])
+            self.assertFalse([n for n in out["card"]["notes"] if "update the card text" in n], out["card"]["notes"])
+
+    @needs_game
+    def test_other_counts_offered_and_ai_weights_not(self):
+        from tesl_suite import rules
+        labels = lambda name: [(p["label"], p["value"]) for a in rules.abilities_of(mods.find_card(GAME, name)) for p in a["params"]
+                               if p["label"].startswith("Count needed")]
+        self.assertIn(("Count needed (at least)", 3), labels("Smuggler Underboss"))
+        self.assertIn(("Count needed (at least)", 2), labels("Shimmerene Peddler"))
+        self.assertEqual(labels("Dawn's Wrath"), [], "the AI's weight blocks are not a rule")
+        self.assertEqual(labels("Feasting Vulture"), [], "'more than 0' (any) is not offered, as other zero values")
+
+    def test_number_words_in_the_text(self):
+        from tesl_suite import rules
+        notes = []
+        self.assertEqual(rules._retext("Four cards. Draw 2.", [(4, 5, "Count needed (at least)")], notes, "x"), "Five cards. Draw 2.")
+        self.assertEqual(rules._retext("one and one", [(1, 2, "Count needed (at least)")], notes, "x"), "one and one")
+        self.assertTrue(notes and "update the card text" in notes[-1])
+
+
+class BorrowedDynamicText(unittest.TestCase):
+    """FRG-38 (Nexus report on Forge 1.0.8): a card with Hannibal Traven's abilities showed no learned actions. The game
+    lists them through the card's DynamicTextAssignments (method TravenLinks), which Forge didn't copy with the rules."""
+
+    @staticmethod
+    def _methods(mid, name):
+        return [a.get("Method") for a in KeywordChanges._card(mid, name).get("DynamicTextAssignments") or []]
+
+    @needs_game
+    def test_borrowed_abilities_and_rules_from_bring_their_dynamic_text(self):
+        from tesl_suite import edits, rules
+        donor = mods.find_card(GAME, "Hannibal Traven")
+        with TempMod(copy=False) as mid:
+            mods.new_card(GAME, mid, "Learner", "Fiery Imp",
+                          abilities=[{"card": "Hannibal Traven", "ability": a["id"]} for a in rules.abilities_of(donor)])
+            self.assertIn("TravenLinks", self._methods(mid, "Learner"))
+            slug = mods.new_card(GAME, mid, "Ruled", "Fiery Imp", rules_from="Hannibal Traven")["card"]["slug"]
+            self.assertIn("TravenLinks", self._methods(mid, "Ruled"))
+            edits.edit(GAME, mid, "card", slug, {"rules_from": "Fiery Imp"})   # back to the template's rules
+            self.assertNotIn("TravenLinks", self._methods(mid, "Ruled"))
+
+
 class BorrowedItemAbilities(unittest.TestCase):
     """FRG-33 (Nexus report on Forge 1.0.7): Staff of Sparks' "When the wielder attacks, it deals 1 damage to all enemy
     creatures in this lane" given to a creature did nothing (its aura picks "the card equipped with this item"), and the
@@ -2100,6 +2382,146 @@ class BorrowedItemAbilities(unittest.TestCase):
             self.assertEqual(list((mods.mod_dir(mid) / "cards").glob("nope*.json")) if (mods.mod_dir(mid) / "cards").is_dir() else [], [])
 
 
+class StoryBackground(unittest.TestCase):
+    """FRG-16: a story's own picture behind its episode screen, cropped to 16:9 and saved at 1920 x 1080."""
+    STORY = "greenwood-saga"
+
+    def _picture(self, folder, name, w, h):
+        from PIL import Image
+        im = Image.new("RGB", (w, h), (200, 30, 30))                                    # red edges
+        cx, cy = w // 2, h // 2
+        im.paste((30, 30, 200), (cx - w // 8, cy - h // 8, cx + w // 8, cy + h // 8))   # blue middle
+        f = Path(folder) / name
+        im.save(f)
+        return str(f)
+
+    @needs_sample
+    def test_set_crop_validate_remove_and_undo(self):
+        from PIL import Image
+        from tesl_suite import stories
+        with TempMod(copy=True) as mid, tempfile.TemporaryDirectory() as tmp:
+            d = stories.story_dir(mid, self.STORY)
+            before = (d / "story.json").read_bytes()
+            self.assertNotIn("background", stories.read_story(mid, self.STORY))
+            self.assertIsNone(stories.background_info(mid, self.STORY)["background"])
+
+            r = stories.set_background(mid, self.STORY, self._picture(tmp, "wide.png", 1920, 1080))
+            self.assertEqual((r["background"], r["width"], r["height"], r["warnings"]), ("background.png", 1920, 1080, []))
+            self.assertEqual(stories.read_story(mid, self.STORY)["background"], "background.png")
+            self.assertNotIn("background.png", stories.files(mid, self.STORY)["images"], "not offered as an ordinary story image")
+            self.assertEqual(stories.check_story(mid, stories.read_story(mid, self.STORY), d), [])
+
+            r = stories.set_background(mid, self.STORY, self._picture(tmp, "square.jpg", 1200, 1200))
+            self.assertEqual((r["width"], r["height"]), (1920, 1080))
+            self.assertEqual(r["cut"], {"left": 0, "top": 262, "width": 1200, "height": 675})
+            self.assertEqual(len(r["warnings"]), 2, r["warnings"])
+            self.assertIn("top and bottom", r["warnings"][0])
+            with Image.open(d / "background.png") as im:
+                near = lambda got, want: all(abs(g - w) <= 8 for g, w in zip(got, want))   # a JPG source: colours within a few steps
+                self.assertTrue(near(im.getpixel((960, 540)), (30, 30, 200)), "centre kept")
+                self.assertTrue(near(im.getpixel((5, 540)), (200, 30, 30)), "edges are the picture's sides")
+
+            r = stories.set_background(mid, self.STORY, self._picture(tmp, "pano.png", 3000, 1000))
+            self.assertEqual(r["cut"]["top"], 0)
+            self.assertIn("left and right", r["warnings"][0])
+
+            for bad, why in ((self._picture(tmp, "tiny.png", 600, 300), "at least 640 x 360"), (str(Path(tmp) / "none.png"), "not found")):
+                with self.assertRaisesRegex(ValueError, why):
+                    stories.set_background(mid, self.STORY, bad)
+            junk = Path(tmp) / "junk.png"; junk.write_bytes(b"not a picture")
+            with self.assertRaisesRegex(ValueError, "readable picture"):
+                stories.set_background(mid, self.STORY, str(junk))
+            gif = Path(tmp) / "x.gif"; gif.write_bytes(b"GIF89a")
+            with self.assertRaisesRegex(ValueError, "PNG or JPG"):
+                stories.set_background(mid, self.STORY, str(gif))
+            self.assertEqual(stories.read_story(mid, self.STORY)["background"], "background.png", "a refused picture changes nothing")
+
+            data = stories.read_story(mid, self.STORY)
+            for value, msg in (("asset:Some/Picture", "must be a PNG file"), ("../escape.png", "must be a PNG file"), ("other.png", "not in the story folder")):
+                self.assertTrue(any(msg in e for e in stories.check_story(mid, dict(data, background=value), d)), value)
+            with self.assertRaisesRegex(ValueError, "background"):
+                stories.save_story(mid, dict(data, background="asset:Some/Picture"))
+
+            # An ordinary image named "background" never replaces the episode picture.
+            self.assertEqual(stories.add_file(mid, self.STORY, self._picture(tmp, "background.png", 64, 64))["file"], "background-image.png")
+
+            with fsutil.operation("remove background"):
+                r = stories.remove_background(mid, self.STORY)
+            self.assertIsNone(r["background"])
+            self.assertFalse((d / "background.png").exists())
+            self.assertEqual(stories.check_story(mid, stories.read_story(mid, self.STORY), d), [])
+            fsutil.undo(mid)
+            self.assertEqual(stories.background_info(mid, self.STORY)["width"], 1920, "undo brings the picture back")
+            self.assertEqual(stories.read_story(mid, self.STORY)["background"], "background.png")
+            stories.remove_background(mid, self.STORY)
+            self.assertNotIn("background", stories.read_story(mid, self.STORY))
+            self.assertEqual(json.loads((d / "story.json").read_bytes()), json.loads(before), "removing leaves the story as it was")
+
+    @needs_sample
+    def test_place_screen_or_panel(self):
+        """Where the picture goes: the whole screen (default, nothing written) or behind the story's panel."""
+        from tesl_suite import stories
+        with TempMod(copy=True) as mid, tempfile.TemporaryDirectory() as tmp:
+            d = stories.story_dir(mid, self.STORY)
+            stories.set_background(mid, self.STORY, self._picture(tmp, "wide.png", 1920, 1080))
+            with_picture = json.loads((d / "story.json").read_bytes())
+            self.assertEqual(stories.background_info(mid, self.STORY)["place"], "screen")
+            self.assertNotIn("background_place", stories.read_story(mid, self.STORY), "the default is not written")
+
+            r = stories.set_background_place(mid, self.STORY, "panel")
+            self.assertEqual((r["place"], r["background"]), ("panel", "background.png"))
+            self.assertEqual(stories.read_story(mid, self.STORY)["background_place"], "panel")
+            self.assertEqual(stories.check_story(mid, stories.read_story(mid, self.STORY), d), [])
+
+            r = stories.set_background_place(mid, self.STORY, "screen")
+            self.assertEqual(r["place"], "screen")
+            self.assertEqual(json.loads((d / "story.json").read_bytes()), with_picture, "back to the default leaves the story as before")
+
+            with self.assertRaisesRegex(ValueError, "screen, panel"):
+                stories.set_background_place(mid, self.STORY, "sideways")
+            data = stories.read_story(mid, self.STORY)
+            self.assertTrue(any("background_place" in e for e in stories.check_story(mid, dict(data, background_place="sideways"), d)))
+
+            stories.set_background_place(mid, self.STORY, "panel")
+            stories.remove_background(mid, self.STORY)
+            self.assertNotIn("background_place", stories.read_story(mid, self.STORY), "removing the picture removes its place")
+
+    @needs_sample
+    def test_command_line_and_agent_tool(self):
+        from tesl_suite import mcp_server, stories
+        with TempMod(copy=True) as mid, tempfile.TemporaryDirectory() as tmp:
+            pic = self._picture(tmp, "wide.jpg", 2560, 1440)
+            out = subprocess.run([sys.executable, "-X", "utf8", "-m", "tesl_suite.cli", "story", "background", "--mod", mid, "--story", self.STORY, "--image", pic],
+                                 cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertIn("background background.png (1920 x 1080), fills the whole screen", out.stdout)
+            out = subprocess.run([sys.executable, "-X", "utf8", "-m", "tesl_suite.cli", "story", "background", "--mod", mid, "--story", self.STORY, "--place", "panel"],
+                                 cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertIn("behind the story's panel", out.stdout)
+            self.assertEqual(stories.read_story(mid, self.STORY)["background_place"], "panel")
+            call = lambda args: mcp_server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "story_background", "arguments": args}})["result"]
+            r = call({"mod": mid, "story": self.STORY})
+            self.assertEqual(json.loads(r["content"][0]["text"])["background"], "background.png")
+            r = call({"mod": mid, "story": self.STORY, "place": "screen"})
+            self.assertEqual(json.loads(r["content"][0]["text"])["place"], "screen")
+            self.assertNotIn("background_place", stories.read_story(mid, self.STORY))
+            self.assertTrue(call({"mod": mid, "story": self.STORY, "place": "sideways"}).get("isError"))
+            r = call({"mod": mid, "story": self.STORY, "remove": True})
+            self.assertNotIn("isError", r)
+            self.assertNotIn("background", stories.read_story(mid, self.STORY))
+            r = call({"mod": mid, "story": self.STORY, "image": str(Path(tmp) / "missing.png")})
+            self.assertTrue(r.get("isError"))
+
+    def test_app_has_the_field(self):
+        js = (Path(__file__).resolve().parents[1] / "tesl_suite" / "web" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("function backgroundInput()", js)
+        self.assertIn("/background`, { method: \"POST\"", js)
+        self.assertIn("aspect-ratio:16/9", js)
+        self.assertIn("Behind the story's panel", js)
+        self.assertIn("body: { place: place.value }", js)
+
+
 class RunsOnPython310(unittest.TestCase):
     """The zip says Python 3.10 or newer: no call that only exists from Python 3.12 (Path.is_junction, os.path.isjunction)."""
 
@@ -2116,6 +2538,329 @@ class RunsOnPython310(unittest.TestCase):
             target.mkdir(); plain.mkdir()
             _winapi.CreateJunction(str(target), str(link))
             self.assertEqual((fsutil.is_link(link), fsutil.is_link(plain), fsutil.is_link(Path(tmp) / "missing")), (True, False, False))
+
+
+class PremiumLooks(unittest.TestCase):
+    """FRG-17: a mod card's premium look (preset, mask, strengths) as TESL: Everlasting reads it."""
+
+    def test_effect_groups(self):
+        from tesl_suite import premium
+        self.assertEqual(premium.group_of("whisps", "clouds_2_Clouds_2", "Fire_Diffuse_0000"), "Fire and embers",
+                         "a fire warp beats wisps and clouds")
+        self.assertEqual(premium.group_of("", "leaves", "darkCloudsHeight"), "Leaves", "a leaves overlay beats a cloud warp")
+        self.assertEqual(premium.group_of("SnowFlakes", "clouds_2_Clouds_2", "darkCloudsHeight"), "Snow and frost")
+        self.assertEqual(premium.group_of("", "", ""), "Other movement")
+        self.assertEqual(premium.material_path("ContentPack000/Cards/Visuals/Aela_The_Huntress/Aela_The_Huntress"),
+                         "contentpack000/cards/visuals/aela_the_huntress/premium/aela_the_huntress_premium")
+
+    def test_only_names_that_load_are_offered(self):
+        from tesl_suite import premium
+        row = {"material": "cp/cards/visuals/b/premium/b_premium", "group": "Water", "_PanSpeed": "0.1,0,0,0.2",
+               "_DistortionFocus": "1,1,1.1,0", "_HSVStrength": "0,0,0,2", "_AddOverlayStrength": "0.5"}
+        sets = [{"Cards": [
+            {"Name": "Twin", "ResourceId": {"Id": 1, "UniqueName": "twin_a"}, "Image": "CP/Cards/Visuals/a/a"},   # no material
+            {"Name": "Twin", "ResourceId": {"Id": 2, "UniqueName": "twin_b"}, "Image": "CP/Cards/Visuals/b/b"},   # has one, but second
+            {"Name": "Brook", "ResourceId": {"Id": 3, "UniqueName": "brook"}, "Image": "CP/Cards/Visuals/b/b"},
+            {"Name": "Modded", "ResourceId": {"Id": 4, "UniqueName": "m"}, "Image": "Mods/x/b"}]}]
+        first, offered = premium._resolver(sets, {row["material"]: row})
+        self.assertEqual(sorted(offered), ["brook"], "the engine takes the first card of a name only; mod art never")
+        self.assertEqual(first["twin"]["ResourceId"]["Id"], 1)
+        self.assertEqual(offered["brook"]["base"]["_PanSpeed"], [0.1, 0.0, 0.0, 0.2])
+
+    def test_strengths_scale_the_presets_own_values(self):
+        from tesl_suite import premium
+        e = {"base": {"_PanSpeed": [-0.1, 0.0, 0.2, 0.12], "_DistortionFocus": [1.13, 0.8, 1.02, 0.0],
+                      "_HSVStrength": [0.0, 0.2, 2.0, 4.0], "_AddOverlayStrength": 0.46}}
+        v = premium.values_for(e, {"speed": 0.5, "ripple": 1.5, "glow": 0.25, "light": 2})
+        self.assertEqual(v["_PanSpeed"], [-0.05, 0.0, 0.1, 0.06])
+        self.assertEqual(v["_DistortionFocus"], [1.13, 0.8, 1.03, 0.0], "ripple scales the distance from 1 (1 = no warp)")
+        with self.assertRaises(ValueError):
+            premium.values_for(e, {"ripple": 3})          # tore the art apart in the game (survey B1)
+        self.assertEqual(v["_HSVStrength"], [0.0, 0.2, 2.0, 1.0], "glow scales only the strength (w)")
+        self.assertEqual(v["_AddOverlayStrength"], 0.92)
+        self.assertEqual(premium.values_for(e, {"speed": 1}), {}, "x1 writes nothing")
+        with self.assertRaises(ValueError):
+            premium.values_for(e, {"speed": 9})
+        with self.assertRaises(ValueError):
+            premium.values_for(e, {"_PanSpeed": 2})
+
+    @needs_game
+    def test_offered_presets_resolve_like_the_engine(self):
+        from tesl_suite import premium
+        p = premium.presets(GAME)
+        names = [e["name"] for g in p["groups"] for e in g["presets"]]
+        self.assertGreater(len(names), 1000)
+        self.assertIn(premium.DEFAULT_PRESET, names)
+        self.assertEqual(premium.resolve(GAME, premium.DEFAULT_PRESET)["material"],
+                         "contentpack007/cards/visuals/tesl_008_zavi/premium/tesl_008_zavi_premium", "the default is Cartel Arcanist")
+        self.assertEqual([g["group"] for g in p["groups"]], [g for g in premium.GROUP_ORDER if g in {x["group"] for x in p["groups"]}])
+        for n in names[::50]:
+            self.assertIsNotNone(premium.resolve(GAME, n), n)
+        self.assertIsNotNone(premium.resolve(GAME, "ayrenn"), "names match without regard to case")
+        self.assertIsNone(premium.resolve(GAME, "Queen Ayrenn"), "a material folder name is not a card name (run 1 of FRG-17)")
+        self.assertEqual([c["key"] for c in p["controls"]], ["speed", "ripple", "glow", "light"])
+        self.assertEqual([c["channel"] for c in p["channels"]], ["R", "G", "B", "A"])
+
+    @needs_game
+    @needs_sample
+    def test_set_preset_strengths_off_default_and_undo(self):
+        from tesl_suite import premium
+        with TempMod() as mid:
+            f = mods.mod_dir(mid) / "cards" / "jarl-s-housecarl.json"
+            before = f.read_bytes()
+            with fsutil.operation("premium"):
+                r = premium.set_premium(GAME, mid, "jarl-s-housecarl", "altmer dragonknight", {"speed": 0.5})
+            c = json.loads(f.read_text(encoding="utf-8"))
+            base = premium.resolve(GAME, "Altmer Dragonknight")["base"]["_PanSpeed"]
+            self.assertEqual(c["premium"]["preset"], "Altmer Dragonknight", "the name is stored as the card spells it")
+            self.assertEqual(c["premium"]["values"]["_PanSpeed"], [round(x * 0.5, 4) for x in base])
+            self.assertEqual(c["_mod"]["premium"]["strengths"], {"speed": 0.5})
+            self.assertTrue(r["preset_loads"] and r["windows"]["hand"][0] < r["windows"]["hand"][2])
+            with fsutil.operation("premium"):
+                premium.set_premium(GAME, mid, "jarl-s-housecarl", "Ayrenn")
+            c = json.loads(f.read_text(encoding="utf-8"))
+            ay = premium.resolve(GAME, "Ayrenn")["base"]["_PanSpeed"]
+            self.assertEqual(c["premium"]["values"]["_PanSpeed"], [round(x * 0.5, 4) for x in ay], "a new preset keeps the strengths")
+            with self.assertRaises(ValueError):
+                premium.set_premium(GAME, mid, "jarl-s-housecarl", "Queen Ayrenn")
+            with fsutil.operation("premium"):
+                premium.set_premium(GAME, mid, "jarl-s-housecarl", off=True)
+            self.assertTrue(json.loads(f.read_text(encoding="utf-8"))["premium"]["off"])
+            with fsutil.operation("premium"):
+                premium.set_premium(GAME, mid, "jarl-s-housecarl", default=True)
+            c = json.loads(f.read_text(encoding="utf-8"))
+            self.assertNotIn("premium", c)
+            self.assertNotIn("premium", c.get("_mod") or {})
+            for _ in range(4):
+                fsutil.undo(mid)
+            self.assertEqual(f.read_bytes(), before, "every change is one undo step")
+
+    @needs_game
+    @needs_sample
+    def test_mask_import_guide_template_and_check(self):
+        from PIL import Image
+        from tesl_suite import premium
+        with TempMod() as mid, tempfile.TemporaryDirectory() as tmp:
+            outside = Path(tmp) / "outside.png"           # red painted only in the top-left corner, outside the window
+            img = Image.new("RGB", (600, 400), (0, 0, 0))
+            img.paste((255, 0, 0), (100, 0, 160, 40))
+            img.save(outside)
+            r = premium.import_mask(GAME, mid, "jarl-s-housecarl", str(outside))
+            mask = mods.mod_dir(mid) / "art" / "jarl-s-housecarl-premium-mask.png"
+            self.assertEqual(r["mask"], "art/jarl-s-housecarl-premium-mask.png")
+            m = Image.open(mask)
+            self.assertEqual((m.mode, m.size), ("RGBA", (512, 512)))
+            self.assertEqual(m.getchannel("A").getextrema(), (0, 0), "no alpha in the file = no light and sparkles")
+            self.assertTrue(any("no alpha" in n for n in r["notes"]))
+            self.assertTrue(any("outside" in n for n in r["notes"]), "red painted outside the window is reported")
+            self.assertEqual(m.getchannel("R").getextrema()[1], 255, "red stays where alpha is 0 (channels are resized one by one)")
+            parts = [Image.open(premium.mask_part(GAME, mid, "jarl-s-housecarl", x)) for x in ("rgb", "a")]
+            self.assertEqual([x.mode for x in parts], ["RGB", "RGB"])
+            self.assertEqual((parts[0].getchannel("R").getextrema()[1], parts[1].getextrema()[0][1]), (255, 0))
+            g = premium.guide(GAME, mid, "jarl-s-housecarl", "R", out=Path(tmp) / "guide.png")
+            t = premium.template(GAME, mid, "jarl-s-housecarl", out=Path(tmp) / "template.png")
+            self.assertEqual((Image.open(g).size, Image.open(t).size), ((512, 512), (1024, 1024)))
+            self.assertTrue(mods.validate(GAME, mid)["valid"])
+            premium.remove_mask(GAME, mid, "jarl-s-housecarl")
+            self.assertFalse(mask.exists(), "the old mask goes to the trash")
+            f = mods.mod_dir(mid) / "cards" / "jarl-s-housecarl.json"
+            c = json.loads(f.read_text(encoding="utf-8"))
+            c["premium"] = {"preset": "Queen Ayrenn", "mask": "art/missing.png", "values": {"_PanSpeed": [1, 2], "speed": 1}}
+            f.write_text(json.dumps(c), encoding="utf-8")
+            v = mods.validate(GAME, mid)
+            text = " ".join(v["errors"] + v["warnings"])
+            self.assertFalse(v["valid"])
+            for part in ('"Queen Ayrenn"', "art/missing.png not found", "_PanSpeed must be a number or 4 numbers", "speed is not a shader value"):
+                self.assertIn(part, text)
+
+    @needs_game
+    @needs_sample
+    def test_own_moving_textures(self):
+        """FRG-17 make their own: a creator's own pictures for the four moving slots, checked as the engine checks them."""
+        from PIL import Image
+        from tesl_suite import premium
+        with TempMod() as mid, tempfile.TemporaryDirectory() as tmp:
+            card = "jarl-s-housecarl"
+            f = mods.mod_dir(mid) / "cards" / f"{card}.json"
+            def pic(name, size, mode="RGBA", alpha=True):
+                img = Image.new(mode, size, (200, 220, 255, 0) if mode == "RGBA" else (200, 220, 255))
+                if alpha and mode == "RGBA":
+                    img.putalpha(Image.linear_gradient("L").resize(size))
+                path = Path(tmp) / name
+                img.save(path)
+                return str(path)
+            before = f.read_bytes()
+            for name, size, mode, slot, words in (("wide.png", (60, 40), "RGBA", "light", "must be square"),
+                                                  ("odd.png", (96, 96), "RGB", "pan", "power of two"),
+                                                  ("opaque.png", (64, 64), "RGB", "overlay", "no transparency")):
+                with self.assertRaises(ValueError) as e:
+                    premium.import_texture(GAME, mid, card, slot, pic(name, size, mode))
+                self.assertIn(words, str(e.exception))
+            with self.assertRaises(ValueError):
+                premium.import_texture(GAME, mid, card, "sparkles", pic("ok.png", (64, 64)))
+            self.assertEqual(f.read_bytes(), before, "a refused picture changes nothing")
+            r = premium.import_texture(GAME, mid, card, "overlay", pic("mist.png", (64, 64)))
+            r = premium.import_texture(GAME, mid, card, "light", pic("glow.png", (128, 128), "RGB"))
+            block = json.loads(f.read_text(encoding="utf-8"))["premium"]
+            self.assertEqual(block["textures"], {"overlay": f"art/{card}-premium-overlay.png", "light": f"art/{card}-premium-light.png"})
+            self.assertEqual(Image.open(mods.mod_dir(mid) / block["textures"]["overlay"]).mode, "RGBA")
+            self.assertTrue(r["textures"]["overlay"]["url"] and r["textures"]["light"]["url"] and not r["textures"]["pan"]["file"])
+            self.assertEqual(r["textures"]["pan"]["preset_texture"], "ElectricBlue", "the default preset's own colour pan")
+            r = premium.set_tiling(GAME, mid, card, "overlay", [2, 1])
+            self.assertEqual(json.loads(f.read_text(encoding="utf-8"))["premium"]["textures"]["tiling"], {"overlay": [2.0, 1.0]})
+            with self.assertRaises(ValueError):
+                premium.set_tiling(GAME, mid, card, "overlay", [0, 1])
+            self.assertTrue(mods.validate(GAME, mid)["valid"])
+            ps = premium.preset_slots(GAME, "Cartel Arcanist")
+            self.assertEqual((ps["overlay"]["texture"], ps["overlay"]["size"], ps["overlay"]["tiling"]), ("clouds_2_Clouds_2", [512, 512], [0.4, 1.5, 0.0, 0.0]))
+            self.assertEqual((ps["light"]["texture"], ps["pan"]["texture"], ps["ripple"]["texture"]), ("ElectricWhite", "ElectricBlue", "darkCloudsHeight"))
+            self.assertEqual(Image.open(ps["ripple"]["file"]).size, (512, 512))
+            self.assertEqual(premium.preset_slots(GAME, "Cartel Arcanist")["overlay"]["file"], ps["overlay"]["file"], "read once, then cached")
+            self.assertEqual(Image.open(premium.tile_check(GAME, mid, card, "overlay", out=Path(tmp) / "t1.png")).size, (512, 512))
+            self.assertEqual(Image.open(premium.tile_check(GAME, mid, card, "ripple", out=Path(tmp) / "t2.png")).size, (512, 512), "the preset's when there is no own picture")
+            r = premium.remove_texture(GAME, mid, card, "overlay")
+            self.assertFalse((mods.mod_dir(mid) / f"art/{card}-premium-overlay.png").exists(), "the old picture goes to the trash")
+            self.assertEqual(json.loads(f.read_text(encoding="utf-8"))["premium"]["textures"], {"light": f"art/{card}-premium-light.png", "tiling": {"overlay": [2.0, 1.0]}})
+            c = json.loads(f.read_text(encoding="utf-8"))
+            (mods.mod_dir(mid) / "art" / "wide.png").write_bytes(Path(pic("wide2.png", (60, 40))).read_bytes())
+            c["premium"]["textures"] = {"light": "art/missing.png", "pan": "art/wide.png", "sparkle": "x.png", "tiling": {"pan": [1]}}
+            f.write_text(json.dumps(c), encoding="utf-8")
+            v = mods.validate(GAME, mid)
+            text = " ".join(v["warnings"])
+            for part in ("light picture art/missing.png not found", "pan picture art/wide.png: The picture is 60 x 40", "sparkle is not overlay", "tiling for pan"):
+                self.assertIn(part, text)
+            cat = premium.presets(GAME)
+            self.assertEqual([s["key"] for s in cat["texture_slots"]], ["overlay", "light", "pan", "ripple"])
+            self.assertIn("data picture", next(s for s in cat["texture_slots"] if s["key"] == "ripple")["says"])
+            self.assertTrue(any("frame-by-frame" in t for t in cat["cannot"]))
+
+    @needs_game
+    @needs_sample
+    def test_api_endpoints(self):
+        from tesl_suite import api as api_mod
+        server = ThreadingHTTPServer(("127.0.0.1", 0), api_mod.Handler)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+        def call(path, method="GET", body=None):
+            req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method=method,
+                                         data=json.dumps(body).encode() if body is not None else None,
+                                         headers={"Content-Type": "application/json"} if body is not None else {})
+            try:
+                with urllib.request.urlopen(req, timeout=120) as r:
+                    data = r.read()
+                    return r.status, (json.loads(data or b"{}") if r.headers.get_content_type() == "application/json" else data)
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read() or b"{}")
+        try:
+            with TempMod() as mid:
+                s, p = call("/api/premium/presets?q=fire")
+                self.assertEqual(s, 200)
+                self.assertTrue(p["groups"] and all("fire" in g["group"].lower() or any("fire" in e["name"].lower() for e in g["presets"]) for g in p["groups"]))
+                s, r = call(f"/api/mods/{mid}/premium/jarl-s-housecarl", "POST", {"preset": "Flame Atronach", "strengths": {"glow": 0.5}})
+                self.assertEqual((s, r["preset"], r["strengths"]), (200, "Flame Atronach", {"glow": 0.5}))
+                s, r = call(f"/api/mods/{mid}/premium/jarl-s-housecarl", "POST", {"preset": "Not A Card"})
+                self.assertNotEqual(s, 200)
+                s, png = call(f"/api/mods/{mid}/premium/jarl-s-housecarl/guide.png?channel=all")
+                self.assertEqual((s, png[:4]), (200, b"\x89PNG"))
+                s, r = call(f"/api/mods/{mid}/premium/jarl-s-housecarl")
+                self.assertEqual((s, r["preset"], r["default_mask"]), (200, "Flame Atronach", True))
+                with tempfile.TemporaryDirectory() as tmp:
+                    from PIL import Image
+                    opaque, ok = Path(tmp) / "opaque.png", Path(tmp) / "ok.png"
+                    Image.new("RGB", (64, 64), (9, 9, 9)).save(opaque)
+                    Image.new("RGBA", (64, 64), (9, 9, 9, 100)).save(ok)
+                    s, r = call(f"/api/mods/{mid}/premium/jarl-s-housecarl/texture/overlay", "POST", {"file": str(opaque)})
+                    self.assertNotEqual(s, 200)
+                    self.assertIn("no transparency", json.dumps(r))
+                    s, r = call(f"/api/mods/{mid}/premium/jarl-s-housecarl/texture/overlay", "POST", {"file": str(ok)})
+                    self.assertEqual((s, r["textures"]["overlay"]["file"]), (200, "art/jarl-s-housecarl-premium-overlay.png"))
+                    s, r = call(f"/api/mods/{mid}/premium/jarl-s-housecarl/tiling/overlay", "POST", {"tiling": [3, 2]})
+                    self.assertEqual((s, r["textures"]["overlay"]["tiling"]), (200, [3.0, 2.0]))
+                    for part in ("texture/overlay/tile.png", "texture/light/preset.png"):
+                        s, png = call(f"/api/mods/{mid}/premium/jarl-s-housecarl/{part}")
+                        self.assertEqual((s, png[:4]), (200, b"\x89PNG"), part)
+                    s, r = call(f"/api/mods/{mid}/premium/jarl-s-housecarl/preset-slots")
+                    from tesl_suite import premium as pr
+                    self.assertEqual((s, r["light"]["texture"]), (200, pr.resolve(GAME, "Flame Atronach")["textures"]["_AddOverlay"]))
+                    s, r = call(f"/api/mods/{mid}/premium/jarl-s-housecarl/texture/overlay", "DELETE")
+                    self.assertEqual((s, r["textures"]["overlay"]["file"]), (200, None))
+        finally:
+            server.shutdown(); server.server_close()
+
+    @needs_game
+    @needs_sample
+    def test_command_line_and_agent_tools(self):
+        from PIL import Image
+        from tesl_suite import mcp_server
+        root = Path(__file__).resolve().parents[1]
+        with TempMod() as mid, tempfile.TemporaryDirectory() as tmp:
+            run = lambda *a: subprocess.run([sys.executable, "-X", "utf8", "-m", "tesl_suite.cli", *a], cwd=root, capture_output=True, text=True)
+            out = run("card", "premium-presets", "--q", "leaves")
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertIn("Leaves (", out.stdout)
+            opaque = Path(tmp) / "opaque.png"
+            Image.new("RGBA", (512, 512), (255, 0, 0, 255)).save(opaque)
+            out = run("card", "premium", "--mod", mid, "--card", "jarl-s-housecarl", "--preset", "Greybeard Mentor", "--mask", str(opaque),
+                      "--strength", "speed=0.5", "--guide", str(Path(tmp) / "g.png"))
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertIn("preset Greybeard Mentor, own mask art/jarl-s-housecarl-premium-mask.png, strengths speed x0.5", out.stdout)
+            self.assertIn("Alpha is full everywhere", out.stdout)
+            self.assertTrue((Path(tmp) / "g.png").is_file())
+            out = run("card", "premium", "--mod", mid, "--card", "jarl-s-housecarl", "--preset", "Queen Ayrenn")
+            self.assertNotEqual(out.returncode, 0)
+            call = lambda args, name="card_premium": mcp_server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                                                        "params": {"name": name, "arguments": args}})["result"]
+            r = call({"q": "water"}, "premium_presets")
+            self.assertTrue(json.loads(r["content"][0]["text"])["groups"])
+            r = json.loads(call({"mod": mid, "card": "jarl-s-housecarl", "strengths": {"glow": 0.5}, "no_mask": True})["content"][0]["text"])
+            self.assertEqual((r["preset"], r["strengths"], r["default_mask"]), ("Greybeard Mentor", {"speed": 0.5, "glow": 0.5}, True))
+            r = json.loads(call({"mod": mid, "card": "jarl-s-housecarl", "off": True})["content"][0]["text"])
+            self.assertTrue(r["off"])
+            self.assertTrue(call({"mod": mid, "card": "jarl-s-housecarl", "strengths": {"ripple": 3}}).get("isError"))
+            r = json.loads(call({"mod": mid, "card": "jarl-s-housecarl", "default": True})["content"][0]["text"])
+            self.assertEqual((r["preset"], r["off"], r["strengths"]), ("Cartel Arcanist", False, {}))
+            light = Path(tmp) / "light.png"
+            Image.new("RGB", (32, 32), (250, 240, 200)).save(light)
+            out = run("card", "premium", "--mod", mid, "--card", "jarl-s-housecarl", "--texture", f"light={light}", "--tiling", "light=2,2",
+                      "--preset-picture", "overlay", str(Path(tmp) / "start.png"), "--tile-check", "light", str(Path(tmp) / "tile.png"))
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertIn("light: own picture art/jarl-s-housecarl-premium-light.png, tiling 2, 2", out.stdout)
+            self.assertTrue((Path(tmp) / "start.png").is_file() and (Path(tmp) / "tile.png").is_file())
+            out = run("card", "premium", "--mod", mid, "--card", "jarl-s-housecarl", "--texture", f"overlay={light}")
+            self.assertNotEqual(out.returncode, 0)
+            self.assertIn("no transparency", out.stdout + out.stderr)
+            r = json.loads(call({"mod": mid, "card": "jarl-s-housecarl", "textures": {"light": ""}, "tiling": {"light": None},
+                                 "preset_pictures": str(Path(tmp) / "starts")})["content"][0]["text"])
+            self.assertEqual((r["textures"]["light"]["file"], r["textures"]["light"]["tiling"]), (None, None))
+            self.assertEqual(set(r["preset_pictures"]), {"overlay", "light", "pan", "ripple"})
+
+
+class CommandLineHelp(unittest.TestCase):
+    """Every command and subcommand prints its --help cleanly (a bare % in a help text once printed argparse's internals)."""
+
+    def test_help_for_every_subcommand(self):
+        import argparse, contextlib, io
+        from tesl_suite import cli
+
+        def walk(parser, path):
+            yield path
+            for a in parser._actions:
+                if isinstance(a, argparse._SubParsersAction):
+                    for name, sp in a.choices.items():
+                        yield from walk(sp, path + [name])
+
+        paths = list(walk(cli.build_parser(), []))
+        self.assertGreater(len(paths), 50)
+        for path in paths:
+            out = io.StringIO()
+            with self.subTest(command=" ".join(["tesl"] + path)), contextlib.redirect_stdout(out):
+                with self.assertRaises(SystemExit) as done:
+                    cli.build_parser().parse_args(path + ["--help"])
+                self.assertEqual(done.exception.code, 0)
+                text = out.getvalue()
+                self.assertIn("usage: tesl", text)
+                self.assertNotIn("option_strings", text)
 
 
 class PathSafety(unittest.TestCase):
@@ -2202,7 +2947,7 @@ class PathSafety(unittest.TestCase):
             os.rmdir(src / "art" / "linked")   # the junction only, never what it points to
 
     def test_check_export_and_edits_keep_to_the_mod(self):
-        from tesl_suite import edits
+        from tesl_suite import edits, premium
         with tempfile.TemporaryDirectory() as tmp, TempMod(copy=False) as mid:
             outside = Path(tmp) / "secret.png"
             from PIL import Image
@@ -2231,6 +2976,7 @@ class PathSafety(unittest.TestCase):
                 self.assertIn("is outside the mod's folder, so only the mod's entry was removed", fsutil.notes()[0])
             with self.assertRaisesRegex(ValueError, "outside Forge's folder; nothing was moved"):
                 fsutil.trash(outside)   # without a mod, a path outside Forge is still refused
+            self.assertIsNone(premium._own(mid, str(outside)))
             self.assertEqual(outside.read_bytes(), before, "an outside file was changed")
 
     def test_a_mod_naming_outside_files_can_be_repaired_in_the_app(self):

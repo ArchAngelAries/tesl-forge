@@ -98,7 +98,7 @@ def main() -> int:
 
 def privacy(app: Path, names: str) -> int:
     """Scan the installed files. The bundled Python and libraries carry their authors' public contacts and example paths;
-    only findings about this computer or the owner fail the build (user folder, local game drives, --names words)."""
+    only findings about this computer or its user fail the build (user folder, local game drives, --names words)."""
     out = subprocess.run([sys.executable, str(ROOT / "tools" / "privacy_scan.py"), str(app)] + (["--names", names] if names else []),
                          capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.splitlines()
     user = os.environ.get("USERNAME", "").lower()
@@ -106,7 +106,7 @@ def privacy(app: Path, names: str) -> int:
     bad = [l for l in out if ": " in l and not l.startswith("privacy scan:")
            and (("windows user folder" in l.lower() and user and f"users/{user}" in l.lower().replace("\\", "/"))
                 or "local drive path" in l.lower() or any(w in l.lower() for w in words))]
-    print(f"privacy: {len(out) - 1} third-party finding(s) ignored, {len(bad)} about this computer or the owner")
+    print(f"privacy: {len(out) - 1} third-party finding(s) ignored, {len(bad)} about this computer or its user")
     for l in bad:
         print("  " + l)
     return 1 if bad else 0

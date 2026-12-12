@@ -16,6 +16,8 @@ Layout: mods/<id>/stories/<slug>/story.json plus its images and voice files. Ima
 "asset:<installed image path>" (any installed map, disc or portrait, or the game's own story art: story tiles and banners,
 act and chapter pictures). Pictures: the story's "icon" (picker tile) and "banner", each act's and chapter's "icon". Map positions x/y are fractions of the map
 picture from its top-left corner.
+The story's own "background" (a picture file in the story folder, saved by set_background at 1920 x 1080) is shown behind
+its episode screen in place of the skin's art. Everlasting versions without story backgrounds ignore it and show the skin.
 In the game: Play > Story, then the story's tile.
 """
 from __future__ import annotations
@@ -32,6 +34,13 @@ from .mods import mod_dir, read_mod, slugify
 TEMPLATES = {"DBH": "The Fall of the Dark Brotherhood", "CWC": "Return to Clockwork City", "IOM": "Isle of Madness"}
 SKINS = ["template", "none", "DBH", "CWC", "IOM"]
 IMAGE_TYPES = {".png", ".jpg", ".jpeg"}
+BACKGROUND = "background.png"          # the story's own episode-screen picture
+BACKGROUND_SIZE = (1920, 1080)         # saved at this size (16:9, the game's screen); other shapes are centre-cropped
+BACKGROUND_MIN = (640, 360)            # smaller pictures are refused
+# Where the picture goes ("background_place"): the whole screen in place of the skin (default), or behind the skin's
+# panel (the skin stays as the game draws it; only its far background is the picture). A story without a skin, or
+# with one that has no far background (Isle of Madness), always fills the screen.
+BACKGROUND_PLACES = {"screen": "Fill the whole screen", "panel": "Behind the story's panel"}
 VOICE_TYPES = {".wav", ".ogg", ".mp3", ".flac", ".m4a"}
 REWARDS = {"gold": "gold", "card": "a card (name)", "pack": "a card pack (core, skyrim, morrowind, alliancewar, elsweyr, oblivion)", "xp": "experience", "gems": "gems"}
 PACKS = ["core", "skyrim", "morrowind", "alliancewar", "elsweyr", "oblivion"]
@@ -122,6 +131,8 @@ def add_file(mod_id: str, story: str, file: str, name: str | None = None) -> dic
         raise ValueError(f"no file {file}")
     ext = src.suffix.lower()
     base = slugify(name or src.stem)
+    if ext in IMAGE_TYPES and base + ".png" == BACKGROUND:
+        base = "background-image"   # background.png is the episode-screen picture (set_background)
     if ext in IMAGE_TYPES:
         if ext == ".png":
             out = d / (base + ".png")
@@ -145,9 +156,92 @@ def add_file(mod_id: str, story: str, file: str, name: str | None = None) -> dic
     raise ValueError("images: PNG or JPG; voice: WAV, OGG, MP3, FLAC or M4A")
 
 
+def background_info(mod_id: str, story: str) -> dict:
+    """The story's own episode-screen picture, if it has one."""
+    d = story_dir(mod_id, story)
+    bg = read_story(mod_id, story).get("background")
+    data = read_story(mod_id, story)
+    out = {"mod": mod_id, "story": d.name, "background": bg if bg and (d / bg).is_file() else None,
+           "place": data.get("background_place", "screen")}
+    if out["background"]:
+        from PIL import Image
+        with Image.open(d / bg) as im:
+            out["width"], out["height"] = im.size
+    return out
+
+
+def set_background(mod_id: str, story: str, image: str) -> dict:
+    """Use a picture (PNG or JPG) as the story's episode-screen background: centre-cropped to 16:9 and saved at
+    1920 x 1080 as background.png in the story folder, exactly as the game shows it. Returns what was cut and any warnings."""
+    from PIL import Image
+    d = story_dir(mod_id, story)
+    src = Path(image)
+    if not src.is_file():
+        raise ValueError(f"image not found: {image}")
+    if src.suffix.lower() not in IMAGE_TYPES:
+        raise ValueError("a background must be a PNG or JPG picture")
+    try:
+        with Image.open(src) as im:
+            im.load()
+            w, h = im.size
+            if w < BACKGROUND_MIN[0] or h < BACKGROUND_MIN[1]:
+                raise ValueError(f"the picture is {w} x {h}; a background needs at least {BACKGROUND_MIN[0]} x {BACKGROUND_MIN[1]} (1920 x 1080 is best)")
+            tw, th = BACKGROUND_SIZE
+            if w * th > h * tw:   # wider than 16:9: cut the sides
+                cw, ch = round(h * tw / th), h
+            else:                 # taller: cut top and bottom
+                cw, ch = w, round(w * th / tw)
+            left, top = (w - cw) // 2, (h - ch) // 2
+            out = im.convert("RGB").crop((left, top, left + cw, top + ch)).resize(BACKGROUND_SIZE, Image.LANCZOS)
+    except ValueError:
+        raise
+    except Exception as e:
+        raise ValueError(f"not a readable picture: {e}")
+    warnings = []
+    if cw < w or ch < h:
+        warnings.append(f"not 16:9: {round(100 * (1 - cw * ch / (w * h)))}% was cut ({'left and right' if cw < w else 'top and bottom'}) to fit the screen")
+    if cw < tw or ch < th:
+        warnings.append(f"smaller than 1920 x 1080 ({cw} x {ch} after the cut): it was scaled up and may look soft")
+    data = read_story(mod_id, story)
+    dest = d / BACKGROUND
+    trash(dest, mod_id)   # the old picture (undoable)
+    out.save(dest, optimize=True)
+    data["background"] = BACKGROUND
+    _write(d, data)
+    return {**background_info(mod_id, story), "source": {"width": w, "height": h}, "cut": {"left": left, "top": top, "width": cw, "height": ch}, "warnings": warnings}
+
+
+def set_background_place(mod_id: str, story: str, place: str) -> dict:
+    """Where the story's picture goes: "screen" (fills the whole screen, the default) or "panel" (behind the story's
+    panel: the skin stays as the game draws it and only its far background is the picture). A story whose skin is
+    "none", or one with no far background (Isle of Madness), always fills the screen."""
+    if place not in BACKGROUND_PLACES:
+        raise ValueError(f"place must be one of {', '.join(BACKGROUND_PLACES)}")
+    d = story_dir(mod_id, story)
+    data = read_story(mod_id, story)
+    if place == "screen":
+        data.pop("background_place", None)   # the default: stories that never chose stay exactly as they were
+    else:
+        data["background_place"] = place
+    _write(d, data)
+    return background_info(mod_id, story)
+
+
+def remove_background(mod_id: str, story: str) -> dict:
+    """Go back to the skin's own episode-screen art (the picture goes to the suite's trash, undoable)."""
+    d = story_dir(mod_id, story)
+    data = read_story(mod_id, story)
+    bg = data.pop("background", None)
+    data.pop("background_place", None)
+    if bg and Path(bg).name == bg:
+        trash(d / bg, mod_id)
+    _write(d, data)
+    return background_info(mod_id, story)
+
+
 def files(mod_id: str, story: str) -> dict:
     d = story_dir(mod_id, story)
-    return {"images": sorted(p.name for p in d.iterdir() if p.suffix.lower() in (".png",)),
+    return {"images": sorted(p.name for p in d.iterdir() if p.suffix.lower() in (".png",) and p.name != BACKGROUND),
             "voices": sorted(p.name for p in d.iterdir() if p.suffix.lower() in (".wav", ".ogg"))}
 
 
@@ -177,6 +271,14 @@ def check_story(mod_id: str, data: dict, d: Path, game=None) -> list[str]:
             errors.append(f"{where}: image file '{v}' is not in the story folder")
 
     img(data.get("icon"), name); img(data.get("banner"), name)
+    bg = data.get("background")
+    if bg is not None:
+        if not isinstance(bg, str) or not bg or bg.startswith("asset:") or Path(bg).name != bg or not bg.lower().endswith(".png"):
+            errors.append(f"{name}: background must be a PNG file in the story folder (use 'story background' to add one)")
+        elif not (d / bg).is_file():
+            errors.append(f"{name}: background file '{bg}' is not in the story folder")
+    if "background_place" in data and data["background_place"] not in BACKGROUND_PLACES:
+        errors.append(f"{name}: background_place must be one of {', '.join(BACKGROUND_PLACES)}")
     if not data.get("acts"):
         errors.append(f"{name}: a story needs at least one act")
     index: dict[str, dict] = {}

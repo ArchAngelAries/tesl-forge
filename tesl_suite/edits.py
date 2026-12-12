@@ -35,11 +35,14 @@ def _card_file(mod_id: str, card: str) -> Path:
 
 def edit_card(game, mod_id: str, card: str, name: str | None = None, cost=None, attack=None, health=None, text: str | None = None,
               rarity: str | None = None, unique: bool | None = None, art: str | None = None, rules_from: str | None = None,
-              abilities: list | None = None, keywords: dict | None = None, arena: bool | None = None) -> dict:
+              abilities: list | None = None, keywords: dict | None = None, arena: bool | None = None, attributes=None, types=None) -> dict:
     read_mod(mod_id)
     path = _card_file(mod_id, card)
     c = json.loads(path.read_text(encoding="utf-8"))
     slug = c["ResourceId"]["UniqueName"]
+    old_name = c.get("Name")
+    from .mods import set_subtypes
+    type_notes = set_subtypes(c, attributes, types)   # FRG-39: refused names change nothing
     if name:
         c["Name"] = name
     for attr, value in (("ManaCost", cost), ("Attack", attack), ("MaxHealth", health)):
@@ -52,7 +55,7 @@ def edit_card(game, mod_id: str, card: str, name: str | None = None, cost=None, 
         c["MaxCopies"] = 1 if unique else 3
     if arena is not None:                     # False: this card stays out of Solo and Versus Arena drafts
         c["InvalidArenaPick"] = not (arena is True or str(arena).lower() in ("1", "true", "yes", "on"))
-    notes, borrowed_text = [], False
+    notes, borrowed_text = type_notes, False
     if rules_from or abilities is not None or keywords:
         from . import rules
         originals = _original_cards(game)
@@ -83,7 +86,10 @@ def edit_card(game, mod_id: str, card: str, name: str | None = None, cost=None, 
             notes += rules.copy_rule_attrs(c, donor)
             notes += rules.adapt_item_rules(c, donor)   # FRG-33: an item's rules on a creature: "the wielder" is this card
             if text is None:   # the borrowed text becomes the card's; a keyword turned on in this step adds its sentence to it
-                text = c["Description"] = donor.get("Description")
+                from .mods import own_name_text
+                text, n = own_name_text(c, donor.get("Description"), donor, name or c.get("Name"))   # FRG-41
+                c["Description"] = text
+                notes += n
                 if donor.get("Definition") == "Item" and c.get("Definition") not in (None, "Item"):
                     text = c["Description"] = rules.item_text_for_card(text, name or c.get("Name"))
                 borrowed_text = True
@@ -99,6 +105,14 @@ def edit_card(game, mod_id: str, card: str, name: str | None = None, cost=None, 
         c["_mod"] = meta
     if text is not None:
         c["Description"] = text
+    else:   # FRG-41: a card whose text names another card fixes itself when saved
+        from .mods import kept_source_text
+        kept = kept_source_text(dict(c, Name=old_name), _original_cards(game))
+        if kept:
+            c["Description"] = c["Description"].replace(kept["Name"], c["Name"])
+            notes = notes + [f"Text: now names {c['Name']} where it named {kept['Name']}"]
+        elif name and old_name and name != old_name and old_name in (c.get("Description") or ""):
+            c["Description"] = c["Description"].replace(old_name, name)   # a renamed card keeps naming itself
     art_info = import_art(Path(art), mod_dir(mod_id) / "art" / f"{slug}.png") if art else None
     atomic_write(path, json.dumps(c, indent=1, ensure_ascii=False))
     return {"mod": mod_id, "card": {"id": c["ResourceId"]["Id"], "slug": slug, "name": c["Name"], "text": c.get("Description"), "notes": notes},

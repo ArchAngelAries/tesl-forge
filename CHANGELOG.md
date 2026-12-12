@@ -1,5 +1,42 @@
 # Changelog
 
+## 1.0.9 — premium looks, story backgrounds, your own attributes and creature types
+
+- **Premium looks for your cards:** premium copies of your cards can move like the original premium cards. In the
+  Cards page, **Premium** opens a card's premium look: pick a preset (an original card's look; the list holds only
+  names that load in the game, grouped by effect), import a mask painted over your art (red ripples the art, green
+  glows, blue drifts an overlay, alpha adds light and sparkles) with a guide that shows the part of the art a card
+  shows, set the speed, ripple, glow and light, and import your own moving pictures in place of the preset's. The
+  preview there is approximate; the game shows the real look. Also `tesl card premium`, `tesl card premium-presets`
+  and the agent tools `card_premium` and `premium_presets`. `check` reports a preset that would not load, a missing
+  mask and malformed values. Needs TESL: Everlasting 1.0.11 or later; older versions show the normal face.
+- **Your own story backgrounds:** a story can show your own picture behind its episode screen. In the story
+  editor, **Your own episode screen picture** shows it at the game's 16:9 screen shape; Forge cuts other shapes to
+  fit, from the middle, says how much was cut, and saves it at 1920 x 1080. Remove or Undo goes back to the original
+  art. **Where it goes:** fill the whole screen, or go behind the story's panel, where the original story's parchment
+  and effects stay and only their far background is your picture (a story without episode screen art always fills
+  the screen). Also `tesl story background` (`--place`) and the agent tool `story_background`. Needs TESL: Everlasting
+  1.0.11 or later; older versions show the original art.
+- **Hannibal Traven's learned actions:** a card that takes Hannibal Traven's abilities (or his rules) now also shows
+  the actions it has learned, as the original does.
+- **Counts in conditions:** where an ability waits for a count, such as Namira's Shrine's "if you played four cards
+  this turn", the count is now a value you can change in the card builder, like the ability's other numbers. The
+  card text follows it, written out in words where the original uses words.
+- **Your own attributes and creature types:** a new or edited card can have its own attributes (one, two or three of
+  the five, or none for a neutral card) and, for a creature, up to two creature types of the game's own, instead of
+  the template's. Animal, Undead and the targets of monster hunters come with a type as on the original cards. Deck
+  building counts the attributes you choose. In the card builder, with `--attributes` and `--types` on
+  `tesl card new` or `--set attributes=...` and `--set types=...` on `tesl mod edit`, and in the agent tools.
+- **Cards name themselves:** a new card that keeps its template's text (or takes another card's rules and text) now
+  names itself where that text named the other card ("When Twin Hunter attacks", not "When Fiery Imp attacks"). Where
+  the rules use that other card itself, its name stays and a note says so. Cards made earlier: `check` lists them, and
+  opening one with Edit and saving it fixes its text; text you wrote yourself is never changed.
+- **Game folders entered another way:** a game folder entered in Settings as its "The Elder Scrolls Legends_Data" folder,
+  a folder inside it or the game's .exe, under Extra game folders or Extra Steam folders, is now used as that game
+  folder, also in settings saved earlier. Save says for each folder what Forge found there (a game with TESL:
+  Everlasting, a game without it, or no game), and when card data is missing Forge names every game folder it looked in.
+- **Command line help:** `tesl card --help` shows the reframe command's help as text again.
+
 ## 1.0.8 — mods stay inside their own folder
 
 - **Mods stay inside their own folder:** a file path in a mod that is absolute (such as `C:/...`) or climbs out with

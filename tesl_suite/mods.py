@@ -26,7 +26,8 @@ DEPLOY = SUITE_ROOT / "deploy" / "active-mods.json"
 ART_SIZE = 1024
 RULE_FIELDS = ("TriggeredEffects", "Auras", "ActionPlayInformation", "ActivatedAbility", "PlayRequirements",
                "BetrayRequirements", "StrongHintRequirements", "PlayWeight", "HuntTypes", "UpgradesInto",
-               "MobilizeRecruitId", "ArenaDraftSubtypes", "CardFxRelations", "AttackRequirements")
+               "MobilizeRecruitId", "ArenaDraftSubtypes", "CardFxRelations", "AttackRequirements",
+               "DynamicTextAssignments")   # FRG-38: text the game fills from the rules (Hannibal Traven's learned actions)
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,40}$")
 
 
@@ -138,6 +139,111 @@ def collectible(card: dict) -> bool:
 
 
 ATTRIBUTES = ("Strength", "Intelligence", "Willpower", "Agility", "Endurance")
+# FRG-39: the game's own lists (SPTESL CardSubtype / SubtypeUtils): creature types are Abomination..Wraith, categories
+# Animal..Undead. A category comes with a type when every original creature of that type has it.
+CREATURE_TYPES = (
+    "Abomination", "Animated_Item", "Argonian", "Ash_Creature", "Atronach", "Automaton", "Ayelid", "Baliwog", "Beast", "Breton",
+    "Centaur", "Chaurus", "Daedra", "Dark_Elf", "Defense", "Dragon", "Dreugh", "Dwemer", "Egg", "Elytra", "Fabricant", "Factotum",
+    "Falmer", "Fish", "Fyr", "Gargoyle", "Giant", "Gnarl", "Goblin", "God", "Grummite", "Harpy", "High_Elf", "Insect", "Imp",
+    "Imperial", "Khajiit", "Kwama", "Lurcher", "Mammoth", "Mantikora", "Minotaur", "Mudcrab", "Mummy", "Nereid", "Netch", "Nord",
+    "Ogre", "Orc", "Pastry", "Portal", "Reachman", "Redguard", "Reptile", "Scalon", "Skeever", "Skeleton", "Spider", "Spirit",
+    "Spriggan", "Trap", "Troll", "Vampire", "Wamasu", "Werewolf", "WillOTheWisp", "Wolf", "Wood_Elf", "Wraith")
+TYPE_CATEGORIES = ("Animal", "MonsterHunterTarget", "Undead")
+CATEGORIES_OF = {"Beast": ("Animal",), "Fish": ("Animal",), "Mammoth": ("Animal",), "Mudcrab": ("Animal",), "Netch": ("Animal",),
+                 "Reptile": ("Animal",), "Spider": ("Animal",), "Wolf": ("Animal",), "Atronach": ("MonsterHunterTarget",),
+                 "Daedra": ("MonsterHunterTarget",), "Mummy": ("MonsterHunterTarget", "Undead"), "Skeleton": ("MonsterHunterTarget", "Undead"),
+                 "Spirit": ("MonsterHunterTarget", "Undead"), "Vampire": ("MonsterHunterTarget", "Undead")}
+MAX_TYPES = 2   # no original creature has more than two types
+
+
+def _names(value, allowed, what):
+    """'Dark Elf, nord' or a list -> the game's names, in the game's order; unknown names are refused."""
+    items = value if isinstance(value, (list, tuple)) else [x for x in re.split(r"[,;/]", str(value))]
+    lookup = {a.lower().replace("_", "").replace(" ", ""): a for a in allowed}
+    out = []
+    for x in items:
+        key = str(x).strip().lower().replace("_", "").replace(" ", "").replace("-", "")
+        if not key:
+            continue
+        if key not in lookup:
+            raise ValueError(f"unknown {what} '{str(x).strip()}' (the game has: {', '.join(a.replace('_', ' ') for a in allowed)})")
+        if lookup[key] not in out:
+            out.append(lookup[key])
+    return sorted(out, key=allowed.index)
+
+
+def _rules_name_card(card: dict, source: dict) -> bool:
+    """True when the card's rules point at the source card itself (Brassilisk summons a Brassilisk): its name in the
+    text then means that original card, not this one."""
+    sid = str((source.get("ResourceId") or {}).get("Id"))
+    return sid not in ("None", "0") and sid in json.dumps([card.get(f) for f in RULE_FIELDS])
+
+
+def own_name_text(card: dict, text: str | None, source: dict | None, name: str | None) -> tuple[str | None, list[str]]:
+    """FRG-41: text kept from another card (the template, or "rules from") names this card where it named that one."""
+    old = (source or {}).get("Name")
+    if not text or not old or not name or old == name or old not in text:
+        return text, []
+    if _rules_name_card(card, source):
+        return text, [f"The text names {old}, and the rules use {old} itself, so the name was left; check the text"]
+    return text.replace(old, name), []
+
+
+def _source_card(ref, originals: dict) -> dict | None:
+    if ref in (None, ""):
+        return None
+    try:
+        return originals.get(int(ref))
+    except (TypeError, ValueError):
+        low = str(ref).strip().lower()
+        return next((c for c in originals.values() if (c.get("Name") or "").lower() == low), None)
+
+
+def kept_source_text(card: dict, originals: dict) -> dict | None:
+    """FRG-41: the template or "rules from" card whose text this card still carries word for word, naming that card
+    instead of this one (cards made before Forge 1.0.9); None when the text is the card's own."""
+    meta, text, name = card.get("_mod") or {}, card.get("Description") or "", card.get("Name") or ""
+    for ref in (meta.get("rules_from"), meta.get("template")):
+        src = _source_card(ref, originals)
+        if (src and src.get("Name") and src["Name"] != name and src["Name"] in text and text == (src.get("Description") or "")
+                and not _rules_name_card(card, src)):
+            return src
+    return None
+
+
+def set_subtypes(card: dict, attributes=None, types=None) -> list[str]:
+    """FRG-39: a card's own attributes and creature types instead of the template's. attributes: one to three of the five,
+    or 'neutral' / empty for a neutral card. types (creatures only): up to two creature types, or empty for none; the
+    game's categories (Animal, Undead, the Monster Hunter's targets) follow the types. Other subtypes stay. Returns notes."""
+    notes, subs = [], list(card.get("Subtypes") or [])
+    if attributes is not None:
+        items = [str(a).strip() for a in (attributes if isinstance(attributes, (list, tuple)) else re.split(r"[,;/]", str(attributes)))]
+        neutral = [a for a in items if a.lower() in ("neutral", "none")]
+        attrs = _names([a for a in items if a and a not in neutral], ATTRIBUTES, "attribute")
+        if neutral and attrs:
+            raise ValueError("a card is neutral or has attributes, not both")
+        if len(attrs) > 3:
+            raise ValueError(f"at most three attributes (the game's frames and deck rules know one, two or three): {', '.join(attrs)}")
+        subs = (attrs or ["Neutral"]) + [s for s in subs if s not in ATTRIBUTES and s != "Neutral"]
+        if len(attrs) == 3:
+            notes.append("A three-attribute card: decks with three attributes need 75-100 cards and at least one such card")
+    if types is not None:
+        if card.get("Definition") != "Creature":
+            raise ValueError(f"only creatures have creature types (this card is a {card.get('Definition') or 'card'})")
+        chosen = [] if not isinstance(types, (list, tuple)) and str(types).strip().lower() == "none" else _names(types, CREATURE_TYPES, "creature type")
+        if len(chosen) > MAX_TYPES:
+            raise ValueError(f"at most {MAX_TYPES} creature types (as on the original cards): {', '.join(chosen)}")
+        cats = [c for c in TYPE_CATEGORIES if any(c in CATEGORIES_OF.get(t, ()) for t in chosen)]
+        colour = [s for s in subs if s in ATTRIBUTES or s == "Neutral"]
+        rest = [s for s in subs if s not in colour and s not in CREATURE_TYPES and s not in TYPE_CATEGORIES]
+        subs = colour + chosen + cats + rest
+        if cats:
+            label = {"Animal": "an animal", "Undead": "undead", "MonsterHunterTarget": "a target of cards that hunt monsters"}
+            notes.append(f"Creature types {', '.join(t.replace('_', ' ') for t in chosen)}: also counts as " + " and ".join(label[c] for c in cats)
+                         + ", as the original cards of that type do")
+    if attributes is not None or types is not None:
+        card["Subtypes"] = subs
+    return notes
 
 
 def deck_rules(cards: list[tuple[dict, int]]) -> list[str]:
@@ -209,7 +315,8 @@ def import_art(src: Path, dest: Path) -> dict:
 
 def new_card(game: GameInstall, mod_id: str, name: str, template: str, cost=None, attack=None, health=None,
              text: str | None = None, rarity: str | None = None, art: str | None = None, rules_from: str | None = None,
-             no_rules: bool = False, unique: bool | None = None, abilities: list | None = None, keywords: dict | None = None) -> dict:
+             no_rules: bool = False, unique: bool | None = None, abilities: list | None = None, keywords: dict | None = None,
+             attributes=None, types=None) -> dict:
     """abilities/keywords: the no-code rule editor (tesl_suite.rules): abilities copied from any cards with their
     parameters changed, plus keyword toggles. When given, abilities replace the template's rules."""
     meta = read_mod(mod_id)
@@ -248,6 +355,7 @@ def new_card(game: GameInstall, mod_id: str, name: str, template: str, cost=None
     for attr, value in (("ManaCost", cost), ("Attack", attack), ("MaxHealth", health)):
         if value is not None:
             _set_attr(card, attr, int(value))
+    type_notes = set_subtypes(card, attributes, types)   # FRG-39 (checked before anything is written)
     borrowed_text, item_notes = False, []
     if rules_from:
         donor = find_card(game, rules_from, originals)
@@ -259,7 +367,9 @@ def new_card(game: GameInstall, mod_id: str, name: str, template: str, cost=None
         flag_notes = copy_rule_attrs(card, donor)   # rules kept as attributes (Tenmar Swiftclaw's extra attack)
         item_notes = flag_notes + adapt_item_rules(card, donor)   # FRG-33: an item's rules on a creature: "the wielder" is this card
         if text is None:   # the borrowed text becomes the card's; a keyword turned on with it adds its sentence to it
-            text = card["Description"] = donor.get("Description")
+            text, n = own_name_text(card, donor.get("Description"), donor, name)   # FRG-41: names this card
+            card["Description"] = text
+            item_notes += n
             if donor.get("Definition") == "Item" and card.get("Definition") not in (None, "Item"):
                 text = card["Description"] = item_text_for_card(text, name)
             borrowed_text = True
@@ -277,7 +387,10 @@ def new_card(game: GameInstall, mod_id: str, name: str, template: str, cost=None
         composed = rules.compose(card, abilities, keywords, lambda ref: find_card(game, ref, originals))
         if (text is None or borrowed_text) and composed["text"] is not None:
             text = composed["text"]
-    card["Description"] = text if text is not None else base.get("Description") or ""
+    name_notes = []
+    if text is None:   # FRG-41: the template's text, naming this card where it named the template
+        text, name_notes = own_name_text(card, base.get("Description") or "", base, name)
+    card["Description"] = text
     card["_mod"] = {"mod": mod_id, "template": base["ResourceId"]["Id"], "template_name": base.get("Name"),
                     "rules_from": rules_from, "abilities": abilities, "keywords": keywords,
                     "created": datetime.datetime.now().isoformat(timespec="seconds")}
@@ -294,7 +407,7 @@ def new_card(game: GameInstall, mod_id: str, name: str, template: str, cost=None
     atomic_write(path, json.dumps(card, indent=1, ensure_ascii=False), encoding="utf-8")
     return {"mod": meta["id"], "card": {"id": cid, "slug": slug, "name": name, "file": str(path), "template": base.get("Name"),
             "rules_from": rules_from or base.get("Name"), "text": card["Description"],
-            "notes": item_notes + (composed["notes"] if composed else [])}, "art": art_info}
+            "notes": type_notes + item_notes + name_notes + (composed["notes"] if composed else [])}, "art": art_info}
 
 
 def _deck_pieces(game: GameInstall, cards_spec, originals: dict) -> list:
@@ -451,6 +564,10 @@ def validate(game: GameInstall, mod_id: str) -> dict:
                 warnings.append(f"{slug}: the text has a '{word}' line, but the game already shows {word} for cards that have it; remove it from the text so it is not shown twice")
         if not (mod_dir(mod_id) / "art" / f"{slug}.png").is_file():
             warnings.append(f"{slug}: no art (art/{slug}.png); the card shows a blank picture")
+        kept = kept_source_text(c, originals)   # FRG-41: cards made before 1.0.9
+        if kept:
+            warnings.append(f"{slug}: the text still names {kept['Name']} (kept from that card); open it with Edit and save, "
+                            f"and the text names {c.get('Name')} instead")
     mod_ids = set(ids)
     own_by_id = {c["ResourceId"]["Id"]: c for c in mod_cards_shared(mod_id)}
     for p in sorted((mod_dir(mod_id) / "decks").glob("*.json")):
@@ -511,6 +628,9 @@ def validate(game: GameInstall, mod_id: str) -> dict:
     from . import sounds
     serr, swarn = sounds.check(mod_id)
     errors += serr; warnings += swarn
+    from . import premium as _premium      # FRG-17: premium looks (preset, mask, values) as the engine treats them
+    perr, pwarn = _premium.problems(game, mod_id, mod_cards(mod_id))
+    errors += perr; warnings += pwarn
     mine = {x["asset"].lower() for x in replace.list_replacements(mod_id)["images"]}
     active = set(_active())
     for other in all_mod_ids():

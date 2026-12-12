@@ -201,7 +201,7 @@ def _mod_commands(sub):
     ed = m.add_parser("edit", help="edit an existing card, deck, avatar, card back, board or music track in place (id and slug stay)")
     ed.add_argument("mod_id"); ed.add_argument("kind", choices=list(edits.KINDS)); ed.add_argument("item", help="slug, name or card id")
     ed.add_argument("--set", action="append", default=[], metavar="FIELD=VALUE",
-                    help="e.g. --set name=\"New name\" --set cost=3 --set text=... --set art=pic.png --set cards=\"A x3; B x2\" (JSON values allowed)")
+                    help="e.g. --set name=\"New name\" --set cost=3 --set text=... --set art=pic.png --set attributes=Strength,Willpower --set types=\"Dark Elf\" --set cards=\"A x3; B x2\" (JSON values allowed)")
     def _fields(pairs):
         out = {}
         for pair in pairs:
@@ -234,9 +234,12 @@ def _mod_commands(sub):
     cn.add_argument("--no-rules", action="store_true"); cn.add_argument("--unique", action="store_true", default=None)
     cn.add_argument("--abilities", help='rule editor: JSON list [{"card": "Fireball", "ability": "play:0", "params": {"<path>": 3}}]; a card parameter may be "self" (this card) (see: tesl card abilities)')
     cn.add_argument("--keywords", help="rule editor: e.g. 'Guard,Charge,Rally=2'")
+    cn.add_argument("--attributes", help="the card's own attributes instead of the template's: one to three of Strength, Intelligence, Willpower, Agility, Endurance (e.g. 'Strength,Willpower'), or 'neutral'")
+    cn.add_argument("--types", help="a creature's own creature types instead of the template's: up to two (e.g. 'Dark Elf,Vampire'), or 'none'")
     cn.set_defaults(fn=_simple(lambda a: mods.new_card(find_install(a.game), a.mod, a.name, a.template, a.cost, a.attack, a.health,
                                                         a.text, a.rarity, a.art, a.rules_from, a.no_rules, a.unique,
-                                                        json.loads(a.abilities) if a.abilities else None, _keywords(a.keywords)),
+                                                        json.loads(a.abilities) if a.abilities else None, _keywords(a.keywords),
+                                                        a.attributes, a.types),
         lambda p: print(f"Card {p['card']['name']} [{p['card']['id']}] -> {p['card']['file']}\n  rules: {p['card']['rules_from']}; text: {p['card']['text']}")))
     fr = c.add_parser("frame", help="where a card's art sits in its art window (scale > 1 shows more of the picture); art untouched")
     fr.add_argument("--mod", required=True); fr.add_argument("--card", required=True)
@@ -245,7 +248,7 @@ def _mod_commands(sub):
     fr.set_defaults(fn=_simple(lambda a: __import__("tesl_suite.framing", fromlist=["x"]).set_frame(a.mod, a.card, a.scale, a.x, a.y) if a.scale is not None
                                else __import__("tesl_suite.framing", fromlist=["x"]).current(a.mod, a.card),
         lambda p: print(json.dumps(p))))
-    rf = c.add_parser("reframe", help="for TESL: Everlasting older than 1.0.10: cards with Forge's standard art frame get art the board shows without a stretched top row (hand art about 8% larger; counts only without --apply; undo with restore-frames)")
+    rf = c.add_parser("reframe", help="for TESL: Everlasting older than 1.0.10: cards with Forge's standard art frame get art the board shows without a stretched top row (hand art about 8%% larger; counts only without --apply; undo with restore-frames)")
     rf.add_argument("--mod", required=True); rf.add_argument("--apply", action="store_true")
     rf.set_defaults(fn=_simple(lambda a: __import__("tesl_suite.framing", fromlist=["x"]).reframe_old(a.mod, a.apply),
         lambda p: print(f"{p['mod']}: {p['old_frame_before']} card(s) with the old frame" + (f", {p['changed']} changed, {p['old_frame_after']} left" if p['applied'] else " (nothing changed; add --apply)"))))
@@ -253,6 +256,86 @@ def _mod_commands(sub):
     rs.add_argument("--mod", required=True)
     rs.set_defaults(fn=_simple(lambda a: __import__("tesl_suite.framing", fromlist=["x"]).restore_old_frames(a.mod),
         lambda p: print(f"{p['mod']}: {p['restored']} card(s) restored")))
+    pm = c.add_parser("premium", help="a card's premium look (the moving face of premium copies): preset, mask, strengths; no options shows it")
+    pm.add_argument("--mod", required=True); pm.add_argument("--card", required=True)
+    pm.add_argument("--preset", help="an original card whose premium look to use (see: tesl card premium-presets); 'default' = Cartel Arcanist")
+    pm.add_argument("--mask", help="a PNG mask painted over the card's art: red = the art ripples, green = colour glow, blue = drifting overlay, alpha = light and sparkles")
+    pm.add_argument("--no-mask", action="store_true", help="back to the engine's soft default mask")
+    pm.add_argument("--strength", action="append", default=[], metavar="NAME=X",
+                    help="speed, ripple, glow or light, as a multiple of the preset's own value (1 = unchanged), e.g. --strength speed=0.5")
+    pm.add_argument("--off", action="store_true", help="premium copies keep the normal face"); pm.add_argument("--on", action="store_true", help="undo --off")
+    pm.add_argument("--default", action="store_true", help="back to the default look (removes the premium block)")
+    pm.add_argument("--guide", metavar="PNG", help="also write a guide picture: the art, the windows the card shows, the mask's channels")
+    pm.add_argument("--template", metavar="PNG", help="also write a starting mask to paint on (black, windows outlined, faint art)")
+    pm.add_argument("--texture", action="append", default=[], metavar="SLOT=PNG",
+                    help="your own moving picture for a slot (overlay, light, pan or ripple): square, a power of two, tileable; "
+                         "the overlay needs transparency. e.g. --texture overlay=mist.png")
+    pm.add_argument("--no-texture", action="append", default=[], metavar="SLOT", help="back to the preset's picture for a slot")
+    pm.add_argument("--tiling", action="append", default=[], metavar="SLOT=X,Y",
+                    help="how often a slot's picture repeats across and down the art (X,Y or X,Y,OFFSET_X,OFFSET_Y); SLOT=preset = the preset's")
+    pm.add_argument("--preset-picture", nargs=2, metavar=("SLOT", "PNG"), help="also save the preset's own picture for a slot, a starting point to repaint")
+    pm.add_argument("--tile-check", nargs=2, metavar=("SLOT", "PNG"), help="also write the slot's picture 2x2, to see seams")
+
+    def _premium(a):
+        from . import premium as pr
+        g = find_install(a.game)
+        if a.default:
+            pr.set_premium(g, a.mod, a.card, default=True)
+        if a.mask:
+            out = pr.import_mask(g, a.mod, a.card, a.mask)
+        if a.no_mask:
+            pr.remove_mask(g, a.mod, a.card)
+        strengths = {}
+        for pair in a.strength:
+            k, _, v = pair.partition("=")
+            strengths[k.strip()] = float(v)
+        for pair in a.texture:
+            k, _, v = pair.partition("=")
+            pr.import_texture(g, a.mod, a.card, k.strip(), v.strip())
+        for k in a.no_texture:
+            pr.remove_texture(g, a.mod, a.card, k.strip())
+        for pair in a.tiling:
+            k, _, v = pair.partition("=")
+            pr.set_tiling(g, a.mod, a.card, k.strip(), None if v.strip().lower() == "preset" else [float(x) for x in v.split(",")])
+        if a.preset is not None or strengths or a.off or a.on:
+            pr.set_premium(g, a.mod, a.card, preset=None if a.preset is None else ("" if a.preset.lower() == "default" else a.preset),
+                           strengths=strengths or None, off=True if a.off else False if a.on else None)
+        info = pr.get(g, a.mod, a.card)
+        if a.mask:
+            info["notes"] = out.get("notes", [])
+        if a.guide:
+            info["guide"] = str(pr.guide(g, a.mod, a.card, out=Path(a.guide)))
+        if a.template:
+            info["template"] = str(pr.template(g, a.mod, a.card, out=Path(a.template)))
+        if a.preset_picture:
+            src = pr.preset_slots(g, info["preset"])[pr._slot(a.preset_picture[0])["key"]]["file"]
+            if src is None:
+                raise ValueError("the preset has no picture in that slot")
+            Path(a.preset_picture[1]).write_bytes(Path(src).read_bytes())
+            info["preset_picture"] = a.preset_picture[1]
+        if a.tile_check:
+            info["tile_check"] = str(pr.tile_check(g, a.mod, a.card, a.tile_check[0], out=Path(a.tile_check[1])))
+        return info
+
+    def _premium_human(p):
+        print(f"{p['name']}: " + ("premium copies keep the normal face (off)" if p["off"] else
+              f"preset {p['preset']}" + ("" if p["preset_loads"] else " (does NOT load: normal face)") +
+              f", {'own mask ' + p['mask'] if p['mask'] else 'default mask'}" +
+              (", strengths " + ", ".join(f"{k} x{v:g}" for k, v in p["strengths"].items()) if p["strengths"] else "")))
+        for k, t in (p.get("textures") or {}).items():
+            if t["file"] or t["tiling"]:
+                print(f"  {k}: " + (f"own picture {t['file']}" + (" (MISSING: the preset's is used)" if t["missing"] else "") if t["file"] else "the preset's picture")
+                      + (f", tiling {', '.join(f'{x:g}' for x in t['tiling'])}" if t["tiling"] else ""))
+        for n in p.get("notes") or []:
+            print("  note: " + n)
+        for k in ("guide", "template", "preset_picture", "tile_check"):
+            if p.get(k):
+                print(f"  {k}: {p[k]}")
+    pm.set_defaults(fn=_simple(_premium, _premium_human))
+    pp = c.add_parser("premium-presets", help="premium looks a mod card can use, grouped by effect (only names that load in the game)")
+    pp.add_argument("--q", help="filter by name or group")
+    pp.set_defaults(fn=_simple(lambda a: __import__("tesl_suite.premium", fromlist=["x"]).presets(find_install(a.game), a.q),
+        lambda p: [print(f"{g['group']} ({len(g['presets'])}): " + ", ".join(e["name"] for e in g["presets"][:12]) + (" ..." if len(g["presets"]) > 12 else "")) for g in p["groups"]]))
     ch = c.add_parser("change", help="change an original card in place (offline gameplay mod): copies it into the mod; then edit it with 'tesl mod edit <mod> card <card> --set cost=...'")
     ch.add_argument("--mod", required=True); ch.add_argument("--card", required=True, help="original card name or id")
     ch.set_defaults(fn=_simple(lambda a: __import__("tesl_suite.changes", fromlist=["x"]).change_card(find_install(a.game), a.mod, a.card),
@@ -474,6 +557,22 @@ def _story_commands(sub):
     f = s.add_parser("file", help="add an image (PNG/JPG) or voice line (WAV/OGG/MP3/FLAC/M4A) to a story's folder")
     f.add_argument("--mod", required=True); f.add_argument("--story", required=True); f.add_argument("--file", required=True); f.add_argument("--name")
     f.set_defaults(fn=_simple(lambda a: stories.add_file(a.mod, a.story, a.file, a.name), lambda p: print(f"{p['story']}: added {p['kind']} {p['file']}")))
+    bg = s.add_parser("background", help="the story's own picture behind its episode screen (cropped to 16:9, saved at 1920 x 1080); "
+                      "--remove goes back to the skin's art; --place screen|panel: fill the whole screen (default) or go behind the story's "
+                      "panel (a story without a skin, or with one that has no far background such as Isle of Madness, always fills the screen); none of these shows the picture")
+    bg.add_argument("--mod", required=True); bg.add_argument("--story", required=True); bg.add_argument("--image"); bg.add_argument("--remove", action="store_true")
+    bg.add_argument("--place", choices=["screen", "panel"])
+    def _background(a):
+        if a.remove:
+            return stories.remove_background(a.mod, a.story)
+        out = stories.set_background(a.mod, a.story, a.image) if a.image else None
+        if a.place:
+            out = {**(out or {}), **stories.set_background_place(a.mod, a.story, a.place)}
+        return out or stories.background_info(a.mod, a.story)
+    bg.set_defaults(fn=_simple(_background,
+        lambda p: [print(f"{p['story']}: " + (f"background {p['background']} ({p['width']} x {p['height']}), " + ("behind the story's panel" if p.get("place") == "panel" else "fills the whole screen")
+                                              if p["background"] else "no background of its own (the skin's art)")),
+                   [print("  note:", w) for w in p.get("warnings", [])]]))
     c = s.add_parser("check", help="validate a mod's stories"); c.add_argument("--mod", required=True)
     c.set_defaults(fn=_simple(lambda a: (lambda e: {"valid": not e, "errors": e})(stories.check(a.mod)),
         lambda p: print("stories OK" if p["valid"] else "\n".join(p["errors"]))))
@@ -720,7 +819,10 @@ def _settings_cmd(a):
         for pair in a.set:
             k, _, v = pair.partition("=")
             changes[k.strip()] = v
+        folders = settings.folder_report(changes)   # FRG-42: what Forge found in each folder
         settings.save(changes)
+        for f in folders:
+            print(("" if f["ok"] else "note: ") + f["message"])
     return {**settings.load(), "blender_found": settings.find_blender(), "ffmpeg_found": settings.find_tool("ffmpeg"), "file": str(settings.path())}
 
 

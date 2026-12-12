@@ -31,6 +31,15 @@ POST /api/mods/<id>/cardbacks                   {name, image, price?, unlock?, s
 DELETE /api/mods/<id>/cardbacks/<slug>
 POST /api/mods/<id>/replace                     {image, card? | asset?, fit?}
 DELETE /api/mods/<id>/replace?asset=<path>
+GET  /api/premium/presets?q=                    premium looks a mod card can use, grouped by effect (only names that load)
+GET/POST /api/mods/<id>/premium/<card>          a card's premium look; POST {preset?, strengths?: {speed, ripple, glow, light}, off?, default?}
+POST/DELETE /api/mods/<id>/premium/<card>/mask  POST {file}: a mask PNG for the card; DELETE: back to the default mask
+GET  /api/mods/<id>/premium/<card>/guide.png?channel=all|R|G|B|A|none, .../template.png   mask guide and a starting mask
+GET  /api/mods/<id>/premium/<card>/mask-rgb.png | mask-a.png   the card's mask as opaque pictures (for the preview)
+POST/DELETE /api/mods/<id>/premium/<card>/texture/<slot>   slot overlay|light|pan|ripple; POST {file}: own picture (checked); DELETE: the preset's
+POST /api/mods/<id>/premium/<card>/tiling/<slot>  {tiling: [x, y] | [x, y, ox, oy] | null (the preset's)}
+GET  /api/mods/<id>/premium/<card>/texture/<slot>/preset.png | tile.png   the preset's picture (a starting point); the 2x2 tile check
+GET  /api/mods/<id>/premium/<card>/preset-slots   the preset's pictures (names, sizes) and tiling per slot
 GET  /api/cards?q=&set=&type=&collectible=1&limit=&offset=      original card catalog (plus mod cards with ?mods=1)
 GET  /api/cards/<id>/art?size=thumb|full         original card art (exported from the bundles once, then cached)
 GET  /api/voices                                original avatars usable as emote voices
@@ -75,10 +84,11 @@ def _game():
 def save_settings(changes: dict) -> dict:
     """Saves Settings; the game folder and its card data are found again on the next request (no restart needed)."""
     from . import settings
+    report = settings.folder_report(changes)   # FRG-42: what Forge found in each folder, said on Save
     saved = settings.save(changes)
     for key in ("game", "catalog", "index"):
         _state.pop(key, None)
-    return saved
+    return {**saved, "folders": report}
 
 
 def _catalog() -> list[dict]:
@@ -188,14 +198,14 @@ def mod_detail(mod_id: str) -> dict:
     for x in ch:
         x["thumb"] = f"/api/cards/{x['id']}/art?size=thumb"
     return {"mod": meta, "enabled": enabled, "cards": mod_cards, "changes": ch, "decks": decks, "avatars": av["avatars"], "avatar_page": av.get("page", {}),
-            "opponents": op, "opponent_choices": choices, "packs": pk, "cardbacks": cb, "boards": bd, "board_bases": list(boards.BASES), "music": mu, "music_contexts": music.contexts(mod_id), "sounds": sd, "card_voices": cv, "voice_slots": sounds.ALL_SLOTS, "extra_emotes": ex, "emote_types": list(avatars.EMOTE_TYPES), "modes": md, "stories": st, "replacements": rp, "validation": mods.validate(_game(), mod_id)}
+            "opponents": op, "opponent_choices": choices, "packs": pk, "cardbacks": cb, "boards": bd, "board_bases": list(boards.BASES), "music": mu, "music_contexts": music.contexts(mod_id), "sounds": sd, "card_voices": cv, "voice_slots": sounds.ALL_SLOTS, "extra_emotes": ex, "emote_types": list(avatars.EMOTE_TYPES), "modes": md, "stories": st, "replacements": rp, "validation": mods.validate(_game(), mod_id), "attributes": list(mods.ATTRIBUTES), "creature_types": list(mods.CREATURE_TYPES), "max_types": mods.MAX_TYPES}
 
 
 def card_abilities(ref: str) -> dict:
     from . import rules
     card = mods.find_card(_game(), ref)
     return {"id": card["ResourceId"]["Id"], "name": card.get("Name"), "text": card.get("Description"), "type": card.get("Definition"),
-            "abilities": rules.abilities_of(card), "keywords": rules.keywords_of(card)}
+            "abilities": rules.abilities_of(card), "keywords": rules.keywords_of(card), "subtypes": card.get("Subtypes") or []}
 
 
 def _mod_card_rows() -> list[dict]:
@@ -423,7 +433,8 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK, fsutil.operation(_label(method, parts[1:])):   # every change runs alone and is one undo step
                 return self._api(method, parts[1:], q)
         except (ValueError, KeyError, FileNotFoundError, FileExistsError, PermissionError, IndexError, TypeError, AssertionError) as e:
-            return self._json({"error": f"{type(e).__name__}: {e}"}, 400)
+            # Forge raises ValueError with words meant for the person (a refused picture, a wrong number): show them plainly
+            return self._json({"error": str(e) if type(e) is ValueError else f"{type(e).__name__}: {e}"}, 400)
         except Exception as e:  # noqa: BLE001 - report every failure to the app
             traceback.print_exc()
             return self._json({"error": f"{type(e).__name__}: {e}"}, 500)
@@ -468,7 +479,8 @@ class Handler(BaseHTTPRequestHandler):
             from . import settings as _settings
             if method == "POST":
                 return self._json(save_settings(self._payload()))
-            return self._json({**_settings.load(), "blender_found": _settings.find_blender(), "ffmpeg_found": _settings.find_tool("ffmpeg"),
+            st = _settings.load()   # FRG-42: what Forge finds in each saved folder, shown under the fields
+            return self._json({**st, "folders": _settings.folder_report({k: st[k] for k in ("game_dirs", "steam_dirs")}), "blender_found": _settings.find_blender(), "ffmpeg_found": _settings.find_tool("ffmpeg"),
                                "file": str(_settings.path())})
         if p and p[0] == "mods":
             if len(p) == 1 and method == "GET":
@@ -492,7 +504,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(mods.new_card(g(), mod_id, b["name"], b["template"], _int(b.get("cost")), _int(b.get("attack")),
                                                     _int(b.get("health")), b.get("text") or None, b.get("rarity") or None, b.get("art") or None,
                                                     b.get("rules_from") or None, bool(b.get("no_rules")), b.get("unique"),
-                                                    b.get("abilities"), b.get("keywords") or None))
+                                                    b.get("abilities"), b.get("keywords") or None, b.get("attributes"), b.get("types")))
                 if what == "cards" and method == "DELETE" and len(p) == 4:
                     from . import removal
                     return self._json(removal.remove_card(mod_id, p[3]))
@@ -636,6 +648,16 @@ class Handler(BaseHTTPRequestHandler):
                     if method == "POST" and len(p) == 5 and p[4] == "file":
                         b = self._payload()
                         return self._json(_stories.add_file(mod_id, p[3], b["file"], b.get("name") or None))
+                    if len(p) == 5 and p[4] == "background":
+                        if method == "GET":
+                            return self._json(_stories.background_info(mod_id, p[3]))
+                        if method == "POST":
+                            b = self._payload()
+                            if "place" in b and "file" not in b:
+                                return self._json(_stories.set_background_place(mod_id, p[3], b["place"]))
+                            return self._json(_stories.set_background(mod_id, p[3], b["file"]))
+                        if method == "DELETE":
+                            return self._json(_stories.remove_background(mod_id, p[3]))
                 if what == "story-options" and method == "GET":
                     from . import stories as _stories
                     o = _stories.options(g(), mod_id)
@@ -676,11 +698,50 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(music.add_track(mod_id, b["name"], b["file"], list(b.get("contexts") or []), b.get("mode") or "replace", float(b.get("volume") or 1.0)))
                 if what == "music" and len(p) == 4 and method == "DELETE":
                     return self._json(music.remove(mod_id, p[3]))
+                if what == "premium" and len(p) >= 4:          # FRG-17: a card's premium look
+                    from . import premium
+                    card, sub = p[3], (p[4] if len(p) > 4 else "")
+                    if sub == "" and method == "GET":
+                        return self._json(premium.get(g(), mod_id, card))
+                    if sub == "" and method == "POST":
+                        b = self._payload() or {}
+                        return self._json(premium.set_premium(g(), mod_id, card, b.get("preset"), b.get("strengths"),
+                                                              b.get("off") if "off" in b else None, bool(b.get("default"))))
+                    if sub == "mask" and method == "POST":
+                        return self._json(premium.import_mask(g(), mod_id, card, (self._payload() or {})["file"]))
+                    if sub == "mask" and method == "DELETE":
+                        return self._json(premium.remove_mask(g(), mod_id, card))
+                    if sub == "guide.png" and method == "GET":
+                        return self._file(premium.guide(g(), mod_id, card, q.get("channel") or "all"))
+                    if sub == "template.png" and method == "GET":
+                        return self._file(premium.template(g(), mod_id, card))
+                    if sub in ("mask-rgb.png", "mask-a.png") and method == "GET":
+                        return self._file(premium.mask_part(g(), mod_id, card, "rgb" if sub == "mask-rgb.png" else "a"))
+                    slot, part = (p[5] if len(p) > 5 else ""), (p[6] if len(p) > 6 else "")
+                    if sub == "texture" and slot and not part and method == "POST":     # own moving textures
+                        return self._json(premium.import_texture(g(), mod_id, card, slot, (self._payload() or {})["file"]))
+                    if sub == "texture" and slot and not part and method == "DELETE":
+                        return self._json(premium.remove_texture(g(), mod_id, card, slot))
+                    if sub == "tiling" and slot and method == "POST":
+                        return self._json(premium.set_tiling(g(), mod_id, card, slot, (self._payload() or {}).get("tiling")))
+                    if sub == "texture" and slot and part == "preset.png" and method == "GET":
+                        f = premium.preset_slots(g(), premium.get(g(), mod_id, card)["preset"])[premium._slot(slot)["key"]]["file"]
+                        if f is None:
+                            raise FileNotFoundError("the preset has no picture in this slot")
+                        return self._file(f)
+                    if sub == "texture" and slot and part == "tile.png" and method == "GET":
+                        return self._file(premium.tile_check(g(), mod_id, card, slot))
+                    if sub == "preset-slots" and method == "GET":
+                        ps = premium.preset_slots(g(), premium.get(g(), mod_id, card)["preset"])
+                        return self._json({k: {**v, "file": None} for k, v in ps.items()})
                 if what == "replace" and method == "POST":
                     b = self._payload()
                     return self._json(replace.add(g(), mod_id, b["image"], b.get("asset") or None, b.get("card") or None, b.get("fit") or "crop"))
                 if what == "replace" and method == "DELETE":
                     return self._json(replace.remove(mod_id, q["asset"]))
+        if method == "GET" and p == ["premium", "presets"]:
+            from . import premium
+            return self._json(premium.presets(_game(), q.get("q") or None))
         if method == "GET" and p == ["cards"]:
             return self._json(card_query(q))
         if method == "GET" and len(p) == 3 and p[0] == "cards" and p[2] == "art":

@@ -84,6 +84,59 @@ class GameInstall:
         return asdict(self)
 
 
+def game_root_of(folder: str | Path) -> Path:
+    """FRG-42: the game folder for a folder a player typed or picked: the game folder itself, its
+    "The Elder Scrolls Legends_Data" folder or any folder inside the game folder, the game's .exe, or the folder that
+    holds the game folder. Anything else is returned as it was given."""
+    p = Path(str(folder).strip().strip('"'))
+    if p.suffix.lower() == ".exe":
+        p = p.parent
+    for q in (p, *p.parents):
+        if (q / DATA_FOLDER).is_dir():
+            return q
+    if (p / GAME_FOLDER / DATA_FOLDER).is_dir():
+        return p / GAME_FOLDER
+    return p
+
+
+def _plugin_data(root: Path) -> Path:
+    return root / "BepInEx" / "plugins" / "TESLOffline" / "data"
+
+
+def describe_folder(folder: str, steam: bool = False) -> dict:
+    """FRG-42: what Forge finds in a folder from Settings, in plain words. kind: everlasting (a TESL game with
+    TESL: Everlasting), game (a TESL game without it), steam (a Steam folder), none (nothing Forge can use)."""
+    root = game_root_of(folder)
+    inst = _install_at(root)
+    used = "" if os.path.normcase(str(root)) == os.path.normcase(str(Path(folder.strip().strip('"')))) else f" (used as the game folder: {root})"
+    vdf = Path(folder.strip().strip('"')) / "steamapps" / "libraryfolders.vdf"   # what the Steam lookup itself reads
+    ok = False
+    if inst and inst.original_rules:
+        kind, said, ok = "everlasting", f"{folder}: a TESL game with TESL: Everlasting{used}.", True
+    elif inst:
+        kind, said = "game", (f"{folder}: a TESL game without TESL: Everlasting{used}; Forge needs TESL: Everlasting there "
+                              f"(it looked in {_plugin_data(root)}).")
+    elif (root / DATA_FOLDER).is_dir():
+        kind, said = "none", (f"{folder}: the game's data folder is there, but without its StreamingAssets folder, so it is "
+                              "not a complete TESL game.")
+    elif steam and vdf.is_file():
+        game = vdf.parent / "common" / GAME_FOLDER
+        found = _install_at(game)
+        ok = bool(found and found.original_rules)
+        kind = "steam"
+        said = f"{folder}: a Steam folder" + (
+            " with The Elder Scrolls Legends and TESL: Everlasting." if ok else
+            " with The Elder Scrolls Legends, without TESL: Everlasting." if found else
+            ", without The Elder Scrolls Legends in it.")
+    else:
+        kind = "none"
+        said = (f"{folder}: no TESL game there" + (" and not a Steam folder (no steamapps\\libraryfolders.vdf)" if steam else "")
+                + f". A game folder holds the folder \"{DATA_FOLDER}\".")
+    if steam and kind in ("everlasting", "game"):
+        said += " It is a game folder, not a Steam folder, so Forge uses it as a game folder."
+    return {"folder": folder, "game_folder": str(root), "kind": kind, "ok": ok, "message": said}
+
+
 def _candidates() -> list[Path]:
     env = os.environ.get("TESL_GAME_DIR")
     found = []
@@ -96,7 +149,8 @@ def _candidates() -> list[Path]:
     # Steam libraries come first (the installed app lives elsewhere); the extra folders are second copies.
     found += [lib / "steamapps" / "common" / GAME_FOLDER for lib in _steam_libraries()]
     from . import settings
-    found += [Path(d) for d in settings.get("game_dirs")]
+    found += [game_root_of(d) for d in settings.get("game_dirs")]   # FRG-42: a _Data folder or .exe counts as its game
+    found += [r for r in (game_root_of(d) for d in settings.get("steam_dirs")) if (r / DATA_FOLDER).is_dir()]   # a game folder given as Steam folder
     return found
 
 
@@ -118,9 +172,22 @@ def card_data(game: GameInstall) -> str:
     """The card data file, or an error that says in plain words where Forge looked and what to do."""
     if game.original_rules and Path(game.original_rules).is_file():
         return game.original_rules
-    looked = Path(game.root) / "BepInEx" / "plugins" / "TESLOffline" / "data"
-    raise FileNotFoundError(f"TESL: Everlasting's card data wasn't found. Forge looked in {looked}. To fix this, "
-                            "install TESL: Everlasting in that game folder, or add a game folder that has it under "
+    # FRG-42: every game folder Forge looked in, the extra ones too (a folder named with --game is the only one looked in)
+    roots, seen = [Path(game.root)], {os.path.normcase(str(Path(game.root)))}
+    lookup = [r for r in _candidates() if _install_at(r)]
+    if any(os.path.normcase(str(r)) in seen for r in lookup):
+        for r in lookup:
+            key = os.path.normcase(str(r))
+            if key not in seen:
+                seen.add(key)
+                roots.append(r)
+    if len(roots) == 1:
+        raise FileNotFoundError(f"TESL: Everlasting's card data wasn't found. Forge looked in {_plugin_data(roots[0])}. To fix "
+                                "this, install TESL: Everlasting in that game folder, or add a game folder that has it under "
+                                "Settings > Extra game folders.")
+    looked = "; ".join(f"{r} (in {_plugin_data(r)})" for r in roots)
+    raise FileNotFoundError(f"TESL: Everlasting's card data wasn't found. Forge looked in these game folders: {looked}. To fix "
+                            "this, install TESL: Everlasting in one of them, or add a game folder that has it under "
                             "Settings > Extra game folders.")
 
 

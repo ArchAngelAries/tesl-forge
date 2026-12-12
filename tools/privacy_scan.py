@@ -1,7 +1,7 @@
 """Privacy scan for release packages: finds personal data in every file of a folder or .zip (text and binaries, read as
 ASCII/UTF-8 and UTF-16). Exit code 1 when anything is found.
 
-Allowed on purpose: the owner's public handle ArchAngelAries and the support links (Ko-fi, Patreon).
+Allowed on purpose: the project's public handle ArchAngelAries and the support links (Ko-fi, Patreon).
 Usage:  python privacy_scan.py <folder-or-zip> [...]   (add --names "Name1,Name2" to search for more private words)
 """
 from __future__ import annotations
@@ -12,7 +12,7 @@ import sys
 import zipfile
 from pathlib import Path
 
-# Private words: the owner's account and real names are passed with --names (never written in a released file).
+# Private words: account and real names are passed with --names (never written in a released file).
 PATTERNS = [
     ("Windows user folder", re.compile(rb"[A-Za-z]:[\\/]+Users[\\/]+(?!Public\b|Default\b|<|%|\{|you\b|YourName\b|USERNAME\b)[A-Za-z0-9._ -]+", re.I)),
     ("local drive path", re.compile(rb"\b[D-Zd-z]:[\\/]+(?:Gaming|Games|Steam\d|SteamLibrary)[\\/]", re.I)),

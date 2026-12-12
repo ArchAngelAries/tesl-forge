@@ -67,10 +67,34 @@ def save(changes: dict) -> dict:
             if v and not Path(v).exists():
                 raise ValueError(f"{k}: '{v}' does not exist")
             data[k] = v
+    # FRG-42: a game's data folder, a folder inside a game or its .exe is kept as that game folder; a game folder given as a
+    # Steam folder moves to the game folders (Save says so, per folder: folder_report)
+    from .game import game_root_of, DATA_FOLDER
+    if "game_dirs" in changes or "steam_dirs" in changes:
+        games = [str(game_root_of(d)) if (game_root_of(d) / DATA_FOLDER).is_dir() else d for d in data.get("game_dirs", [])]
+        steam = []
+        for d in data.get("steam_dirs", []):
+            r = game_root_of(d)
+            (games if (r / DATA_FOLDER).is_dir() else steam).append(str(r) if (r / DATA_FOLDER).is_dir() else d)
+        dedup = lambda xs: [x for i, x in enumerate(xs) if os.path.normcase(x) not in [os.path.normcase(y) for y in xs[:i]]]
+        data["game_dirs"], data["steam_dirs"] = dedup(games), dedup(steam)
     p = path()
     p.parent.mkdir(parents=True, exist_ok=True)
     atomic_write(p, json.dumps(data, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     return load()
+
+
+def folder_report(changes: dict) -> list[dict]:
+    """FRG-42: per folder given in game_dirs / steam_dirs, what Forge found there (game.describe_folder), in plain words."""
+    from .game import describe_folder
+    out = []
+    for key, steam in (("game_dirs", False), ("steam_dirs", True)):
+        v = changes.get(key)
+        if v is None:
+            continue
+        items = v.replace("\n", ";").split(";") if isinstance(v, str) else v
+        out += [describe_folder(str(x).strip(), steam) for x in items if str(x).strip()]
+    return out
 
 
 def remember_game_dir(folder: str) -> None:
