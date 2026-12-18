@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.0.10 — fixes for abilities taken from other cards
+
+- **Hannibal Traven's learned actions on older cards:** a card made before Forge 1.0.9 with Hannibal Traven's abilities
+  now gets the learned-actions text when its mod is opened in Forge, or when the card is saved. You no longer have to
+  remove an ability and add it again. Its rules and its text stay as they are. `check` lists such cards.
+- **Counters start where the original starts:** an ability that counts, such as College of Winterhold's (it starts at
+  1 and goes up with each use), now starts at the original's value on a card that takes it. Before, the count began
+  one lower. A card made with an earlier Forge gets it when you open it with Edit and save; `check` lists such cards.
+- **Activated abilities can be used:** a card that takes an activated ability (Dark Rift, College of Winterhold and the
+  other supports with "Activate:") gets that card's uses, so the game lets you activate it. On a support it gets the
+  same uses per turn and in all. On a creature or an item it gets only the uses per turn, because the game removes a
+  card once its total uses are spent. A support is the reliable place for an activated ability: on a creature the game
+  may start an attack instead when it is clicked. The builder notes this when you save.
+- **One sentence per card in the preview:** with several abilities taken from one card (all four of Hannibal Traven's,
+  say), the builder's preview and the saved text show that card's sentence once, with every changed number in it.
+- **Checksums:** SHA256SUMS.txt lists every download, the zipped installer too, with line ends that `sha256sum -c`
+  reads on any system.
+
 ## 1.0.9 — premium looks, story backgrounds, your own attributes and creature types
 
 - **Premium looks for your cards:** premium copies of your cards can move like the original premium cards. In the

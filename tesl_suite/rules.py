@@ -392,6 +392,43 @@ def _keyword_text(text: str, before: list[str], after: list[str], notes: list[st
     return "<br>".join(new + (["".join(parts)] if parts else []))
 
 
+def rare_defaults(card: dict, donor: dict, used) -> list[str]:
+    """FRG-43: a counter the borrowed rules read or change starts at the donor's value (College of Winterhold's
+    CollegeOfWinterHoldCounter starts at 1; without it the count began at 0). Adds the donor's DefaultRareAttributes whose
+    key appears in `used` (the borrowed graphs and text assignments) and the card lacks. Returns the keys added."""
+    text = repr(used)
+    have = {d.get("Key") for d in card.get("DefaultRareAttributes") or []}
+    added = []
+    for d in donor.get("DefaultRareAttributes") or []:
+        k = d.get("Key")
+        if k and k != "None" and k not in have and f"'{k}'" in text:
+            card.setdefault("DefaultRareAttributes", []).append(copy.deepcopy(d))
+            have.add(k)
+            added.append(k)
+    return added
+
+
+def activation_uses(card: dict, donor: dict) -> str | None:
+    """FRG-44: the game lets a card activate only while it has uses left this turn (AbilityUsesPerTurn above 0), so an
+    activated ability on a card without uses could never be used. The card gets the donor's uses. On a creature or an item
+    only the uses per turn: the game removes any card whose total uses are spent. Returns a note, None when nothing changed."""
+    attrs = {a.get("Name"): a.get("Value") for a in card.get("EntityAttributes") or []}
+    if (attrs.get("AbilityUsesPerTurn") or 0) > 0 or attrs.get("UnlimitedUses"):
+        return None
+    d = {a.get("Name"): a.get("Value") for a in donor.get("EntityAttributes") or []}
+    per_turn = d.get("AbilityUsesPerTurn") or 1
+    _set_attr(card, "AbilityUsesPerTurn", per_turn)
+    if card.get("Definition") == "Support":
+        for name in ("TotalUsesAllowed", "UnlimitedUses"):
+            if name in d:
+                _set_attr(card, name, d[name])
+        total = "unlimited" if d.get("UnlimitedUses") else (f"{d['TotalUsesAllowed']} in all" if d.get("TotalUsesAllowed") else "no limit in all")
+        return f"uses: {per_turn} per turn, {total} (as {donor.get('Name')})"
+    return (f"uses: {per_turn} per turn, no limit in all (a {str(card.get('Definition')).lower()} is removed when its total uses "
+            f"are spent, so {donor.get('Name')}'s total is left out). A support is the reliable place for an activated ability; "
+            f"on a creature the game may start an attack instead when it is clicked")
+
+
 def compose(card: dict, abilities: list[dict], keywords: dict | None, find) -> dict:
     """Give `card` exactly the listed abilities (copied from donors, parameters changed) and keyword values.
     abilities: [{"card": donor ref, "ability": "triggered:0", "params": {"<path joined by .>": value}}]; find(ref) -> card dict.
@@ -406,7 +443,8 @@ def compose(card: dict, abilities: list[dict], keywords: dict | None, find) -> d
             card[field] = []
         card["ActivatedAbility"] = {"TargetingType": "NoTarget", "TargetSelectors": [], "AbilityGroups": []}
         copy_rule_attrs(card, {})      # an extra attack goes with the old rules, unless an ability below brings it
-        fx, refs, first_act, first_play, mech, summons = [], [], None, None, [], 0
+        fx, refs, first_act, first_play, mech, summons, act_donor = [], [], None, None, [], 0, None
+        by_donor = {}   # FRG-46: donor id -> index in texts; its abilities share one sentence
         for spec in abilities:
             donor = find(str(spec["card"]))
             kind, item = _ability(donor, spec["ability"])
@@ -441,6 +479,7 @@ def compose(card: dict, abilities: list[dict], keywords: dict | None, find) -> d
             elif kind == "activated":
                 if first_act is None:
                     first_act = donor.get("ActivatedAbility") or {}
+                    act_donor = donor
                     card["ActivatedAbility"]["TargetingType"] = first_act.get("TargetingType", "NoTarget")
                     card["ActivatedAbility"]["TargetSelectors"] = copy.deepcopy(first_act.get("TargetSelectors") or [])
                 card["ActivatedAbility"]["AbilityGroups"].append(item)
@@ -460,11 +499,17 @@ def compose(card: dict, abilities: list[dict], keywords: dict | None, find) -> d
             dyn = card.setdefault("DynamicTextAssignments", [])
             dyn += [copy.deepcopy(a) for a in donor.get("DynamicTextAssignments") or []
                     if a.get("Tag") not in [x.get("Tag") for x in dyn]]
-            t = re.sub(r"\s+", " ", donor.get("Description") or "").strip()
-            if donor.get("Name") and card.get("Name"):
-                t = t.replace(donor["Name"], card["Name"])      # "When Fiery Imp attacks" -> the new card's name
-            if from_item:
-                t = item_text_for_card(t, card.get("Name"))      # no item stat line; "the wielder" is this card
+            rare_defaults(card, donor, [item, donor.get("DynamicTextAssignments"), donor.get("ActivatedAbility") if kind == "activated" else None])
+            donor_id = (donor.get("ResourceId") or {}).get("Id", id(donor))
+            again = by_donor.get(donor_id)
+            if again is not None:   # another ability of the same card: its numbers go into the sentence already there
+                t = texts[again]
+            else:
+                t = re.sub(r"\s+", " ", donor.get("Description") or "").strip()
+                if donor.get("Name") and card.get("Name"):
+                    t = t.replace(donor["Name"], card["Name"])      # "When Fiery Imp attacks" -> the new card's name
+                if from_item:
+                    t = item_text_for_card(t, card.get("Name"))      # no item stat line; "the wielder" is this card
             t = _retext(t, changes, notes, donor.get("Name") or "ability")
             for old_id, new_id in renames:   # the named card follows a changed card reference (an original or a mod card)
                 try:
@@ -479,8 +524,17 @@ def compose(card: dict, abilities: list[dict], keywords: dict | None, find) -> d
                     notes.append(f"{donor.get('Name') or 'ability'}: card changed to {new_c.get('Name')}; update the card text to match")
             if kind == "play" and card.get("Definition") not in (None, "Action") and t and not t.startswith("<b>"):
                 t = "<b><color=E9E0CD>Summon:</color></b> " + t
-            if t and t not in texts:
+            if again is not None:
+                texts[again] = t
+            elif t and t not in texts:
+                by_donor[donor_id] = len(texts)
                 texts.append(t)
+            elif t:
+                by_donor[donor_id] = texts.index(t)
+        if act_donor is not None:
+            used = activation_uses(card, act_donor)
+            if used:
+                notes.append(used)
         if summons:
             notes.append(f"{summons} 'When played' abilit{'y' if summons == 1 else 'ies'} of an action now trigger{'s' if summons == 1 else ''} as Summon on this {card.get('Definition', 'card').lower()}")
         card["CardFxRelations"] = fx
@@ -508,3 +562,36 @@ def compose(card: dict, abilities: list[dict], keywords: dict | None, find) -> d
         text = _keyword_text(card.get("Description") or "", _keyword_sentences(before), _keyword_sentences(after), notes)
         return {"text": text, "notes": notes}
     return {"text": "<br>".join(_keyword_sentences(on) + texts), "notes": notes}
+
+
+def dynamic_text_repair(card: dict, find, counters: bool = False) -> list[str]:
+    """FRG-47: cards made before Forge 1.0.9 borrowed abilities (or "rules from") without the text the game fills from them
+    (Hannibal Traven's learned actions). Adds the missing DynamicTextAssignments of the cards the card's abilities came
+    from, by tag, as compose does now. Never changes the card's rules or its text. counters (a save, FRG-43): also the
+    starting values of counters those rules use (DefaultRareAttributes). Returns the donors' names (none: nothing was
+    missing)."""
+    meta = card.get("_mod") or {}
+    refs = [str(s["card"]) for s in meta.get("abilities") or [] if isinstance(s, dict) and s.get("card") not in (None, "")]
+    if meta.get("rules_from") not in (None, ""):
+        refs.append(str(meta["rules_from"]))
+    dyn = list(card.get("DynamicTextAssignments") or [])
+    have = {a.get("Tag") for a in dyn}
+    added = []
+    for ref in dict.fromkeys(refs):
+        try:
+            donor = find(ref)
+        except (KeyError, ValueError):
+            continue
+        if counters and rare_defaults(card, donor, [card.get(f) for f in ("TriggeredEffects", "Auras", "ActionPlayInformation",
+                                                                          "ActivatedAbility", "DynamicTextAssignments")] + [dyn]):
+            if donor.get("Name") not in added:
+                added.append(donor.get("Name") or ref)
+        for a in donor.get("DynamicTextAssignments") or []:
+            if a.get("Tag") not in have:
+                dyn.append(copy.deepcopy(a))
+                have.add(a.get("Tag"))
+                if donor.get("Name") not in added:
+                    added.append(donor.get("Name") or ref)
+    if added:
+        card["DynamicTextAssignments"] = dyn
+    return added

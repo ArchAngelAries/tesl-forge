@@ -608,7 +608,8 @@ VIEWS.cards = async main => {
     const on = Object.keys(said).filter(k => sel.keywords[k]);
     if (on.includes("Ignores Guards") && on.includes("Attacks either lane")) parts.push("Ignores Guards and may attack creatures in any lane.");
     else on.forEach(k => parts.push(said[k]));
-    if (sel.rules) sel.rules.forEach(r => parts.push(r.text));
+    // FRG-46: abilities taken from one card share its sentence; it is written once (as the saved card's text)
+    if (sel.rules) sel.rules.forEach(r => { if (r.text && !parts.includes(r.text)) parts.push(r.text); });
     else if (sel.template && sel.template.text) parts.push(sel.template.text);   // the template's rules keep its text
     return parts.join("\n");
   };
@@ -623,7 +624,7 @@ VIEWS.cards = async main => {
     const info = await api(`/api/cards/${card.id}/abilities`);
     sel.rules = sel.rules || []; sel.rulesTouched = true;
     for (const ab of info.abilities) if (!only || only === ab.id)
-      sel.rules.push({ card: info.id, cardName: info.name, ability: ab.id, label: ab.label, text: (info.text || "").replace(/<[^>]+>/g, "").replace(info.name, f.name.value || info.name),
+      sel.rules.push({ card: info.id, cardName: info.name, ability: ab.id, label: ab.label, text: (info.text || "").replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, "").replace(info.name, f.name.value || info.name),
         params: ab.params.map(p => ({ ...p, key: p.path.join("."), now: p.value })) });
     drawRules(); draw();
   };
@@ -632,7 +633,7 @@ VIEWS.cards = async main => {
     if (sel.rules === null) { rulesBox.append(h("p", { class: "sub" }, "Using the template's own rules. Add an ability or keyword to build your own.")); return; }
     if (!sel.rules.length) rulesBox.append(h("p", { class: "sub" }, "No abilities: a vanilla card (keywords only)."));
     sel.rules.forEach((r, i) => {
-      const textEl = h("div", { class: "sub", style: "margin:4px 0 8px" }, r.text);
+      const textEl = h("div", { class: "sub", style: "margin:4px 0 8px;white-space:pre-line" }, r.text); r.textEl = textEl;
       const inputs = r.params.map(p => {
         if (p.type === "card") {
           const name = h("small", { class: "sub" }, " card " + p.now);
@@ -645,7 +646,7 @@ VIEWS.cards = async main => {
         }
         const inp = h("input", { type: "number", value: p.now, style: "width:90px" });
         inp.oninput = () => {
-          const before = p.now; p.now = inp.value === "" ? p.value : +inp.value; sel.rulesTouched = true;
+          const before = p.now, shared = r.text; p.now = inp.value === "" ? p.value : +inp.value; sel.rulesTouched = true;
           // keep the ability's text in step (the server does the same on save): a power or health change rewrites its side of
           // the one "+P/+H" in the text, sign included; another number is rewritten when it appears exactly once
           const signed = v => (v < 0 ? "-" : "+") + Math.abs(v);
@@ -657,6 +658,8 @@ VIEWS.cards = async main => {
             const pat = new RegExp("(?<![\\d\\w/])(?<!/[+-])" + Math.abs(before) + "(?![\\d\\w/])", "g");
             if (before !== p.now && (r.text.match(pat) || []).length === 1) { r.text = r.text.replace(pat, String(Math.abs(p.now))); textEl.textContent = r.text; }
           }
+          // FRG-46: abilities of the same card share its one sentence (as the saved text): the change goes into each of them
+          if (r.text !== shared) sel.rules.forEach(x => { if (x !== r && String(x.card) === String(r.card)) { x.text = r.text; if (x.textEl) x.textEl.textContent = x.text; } });
           draw(); };
         return h("div", { class: "field" }, h("label", {}, p.label), inp);
       });
@@ -684,7 +687,7 @@ VIEWS.cards = async main => {
   addPanel.append(h("b", {}, "Pick a card, then the ability to take"), cardPicker(async c => {
     const info = await api(`/api/cards/${c.id}/abilities`);
     donorBox.innerHTML = "";
-    donorBox.append(h("div", { class: "sub", style: "margin:8px 0" }, (info.text || "").replace(/<[^>]+>/g, "")));
+    donorBox.append(h("div", { class: "sub", style: "margin:8px 0" }, (info.text || "").replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, "")));
     if (!info.abilities.length) donorBox.append(h("p", { class: "sub" }, "This card has no abilities, only keywords" +
       (info.keywords && Object.keys(info.keywords).filter(k => info.keywords[k]).length ? " (" + Object.keys(info.keywords).filter(k => info.keywords[k]).join(", ") + ")" : "") +
       ". Turn the same keywords on under Keywords."));
@@ -743,7 +746,7 @@ VIEWS.cards = async main => {
         const ab = info.abilities.find(a => a.id === spec.ability);
         if (!ab) { toast(`${info.name}: ability ${spec.ability} not found; it was left out`, true); continue; }
         const params = ab.params.map(p => { const key = p.path.join("."); const set = (spec.params || {})[key]; return { ...p, key, now: set === undefined ? p.value : set }; });
-        sel.rules.push({ card: info.id, cardName: info.name, ability: ab.id, label: ab.label, text: (info.text || "").replace(/<[^>]+>/g, "").replace(info.name, c.name), params });
+        sel.rules.push({ card: info.id, cardName: info.name, ability: ab.id, label: ab.label, text: (info.text || "").replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, "").replace(info.name, c.name), params });
       }
     }
     premiumBox.innerHTML = ""; premiumBox.append(premiumSection(c));

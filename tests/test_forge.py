@@ -228,10 +228,12 @@ class CardRules(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "needs Node to run the app's own input handler")
     def test_app_number_field_keeps_the_power_and_health_pair(self):
         js = (Path(__file__).resolve().parents[1] / "tesl_suite" / "web" / "app.js").read_text(encoding="utf-8")
-        start = js.index('const before = p.now; p.now = inp.value === ""')
+        start = js.index('const before = p.now, shared = r.text; p.now = inp.value === ""')
         script = ("const f = new Function('p', 'inp', 'r', 'sel', 'textEl', " + json.dumps(js[start:js.index("draw(); };", start)]) + ");"
                   "const run = (label, values) => { const p = {value: 1, now: 1, label}, r = {text: 'They have +1/+0.'};"
-                  "for (const v of values) f(p, {value: String(v)}, r, {}, {}); return r.text; };"
+                  "const twin = {card: 1, text: r.text}; r.card = 1;"
+                  "for (const v of values) f(p, {value: String(v)}, r, {rules: [r, twin]}, {});"
+                  "if (twin.text !== r.text) throw new Error('rows of one card differ'); return r.text; };"
                   "console.log(JSON.stringify([run('Times applied', [0, 3]), run('Power change', [0, -1, -2]), run('Health change', [-1])]));")
         out = subprocess.run([shutil.which("node"), "-e", script], capture_output=True, text=True, check=True).stdout
         self.assertEqual(json.loads(out), ["They have +1/+0.", "They have -2/+0.", "They have +1/-1."])
@@ -918,6 +920,34 @@ state("a check that crashes", {"valid": r.get("valid"), "said": any("could not b
         gone = js[js.index("const gone = (await api"):][:1800]
         self.assertIn("Older copy, ${g.label}", gone)
         self.assertIn("a copy of this mod is installed", gone)
+
+
+class ReleaseSums(unittest.TestCase):
+    def test_sums_cover_every_download_with_lf_line_ends(self):
+        """Forge 1.0.9's SHA256SUMS.txt had Windows line ends (a plain `sha256sum -c` failed) and no Setup.exe.zip line."""
+        import hashlib
+        import importlib.util
+        path = Path(__file__).resolve().parents[1] / "tools" / "build_installer.py"
+        if not path.is_file():
+            self.skipTest("the build script isn't in this package")
+        spec = importlib.util.spec_from_file_location("forge_build_installer_sums", path)
+        bi = importlib.util.module_from_spec(spec); spec.loader.exec_module(bi)
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp)
+            for name in ("TESL-Forge-9.9.9.zip", "TESL-Forge-Sample-Mod-9.9.9.zip"):
+                (dest / name).write_bytes(name.encode())
+            setup = dest / "TESL-Forge-Setup-9.9.9.exe"
+            setup.write_bytes(b"MZ setup")
+            with zipfile.ZipFile(bi.zip_setup(setup)) as z:
+                self.assertEqual(z.namelist(), [setup.name])
+            raw = bi.write_sums(dest).read_bytes()
+            self.assertNotIn(b"\r", raw)
+            lines = raw.decode("utf-8").splitlines()
+            self.assertEqual(sorted(l.split("  ", 1)[1] for l in lines),
+                             sorted(["TESL-Forge-9.9.9.zip", "TESL-Forge-Sample-Mod-9.9.9.zip", setup.name, setup.name + ".zip"]))
+            for l in lines:   # what `sha256sum -c` checks
+                digest, name = l.split("  ", 1)
+                self.assertEqual(hashlib.sha256((dest / name).read_bytes()).hexdigest(), digest)
 
 
 class BuildKeepsTheLastBuild(unittest.TestCase):
@@ -3062,3 +3092,110 @@ class PathSafety(unittest.TestCase):
             self.assertTrue(theirs.is_file())
             fsutil.trash(theirs, other)   # its own mod's remove still works
             self.assertFalse(theirs.exists())
+
+
+class Forge1010(unittest.TestCase):
+    """Forge 1.0.10 (Nexus reports on Forge 1.0.8/1.0.9 and the 1.0.9 installed check):
+    FRG-47 a card made before 1.0.9 with Hannibal Traven's abilities gets its learned-action text without re-adding them;
+    FRG-43 College of Winterhold's counter starts at 1 on a card that borrows it; FRG-44 a borrowed activated ability can
+    be used (uses per turn); FRG-46 abilities of one card share its sentence once."""
+
+    @staticmethod
+    def _file(mid, name):
+        return next(p for p in (mods.mod_dir(mid) / "cards").glob("*.json") if json.loads(p.read_text(encoding="utf-8"))["Name"] == name)
+
+    @staticmethod
+    def _attrs(card):
+        return {a.get("Name"): a.get("Value") for a in card.get("EntityAttributes") or []}
+
+    def _strip(self, mid, name, *fields):
+        p = self._file(mid, name)
+        c = json.loads(p.read_text(encoding="utf-8"))
+        for f in fields:
+            c.pop(f, None)
+        p.write_text(json.dumps(c, indent=1, ensure_ascii=False), encoding="utf-8")
+        return c
+
+    @needs_game
+    def test_older_traven_card_gets_learned_action_text_on_open_and_on_save(self):
+        from tesl_suite import api, edits, rules
+        donor = mods.find_card(GAME, "Hannibal Traven")
+        with TempMod(copy=False) as mid:
+            slug = mods.new_card(GAME, mid, "Old Learner", "Fiery Imp",
+                                 abilities=[{"card": "Hannibal Traven", "ability": a["id"]} for a in rules.abilities_of(donor)])["card"]["slug"]
+            made = self._strip(mid, "Old Learner", "DynamicTextAssignments")   # as Forge 1.0.8 saved it
+            self.assertTrue(any(w.startswith("old-learner:") and "Forge 1.0.9" in w for w in mods.validate(GAME, mid)["warnings"]))
+            undo_before = fsutil.history(mid)["undo"]
+            api.mod_detail(mid)                       # opening the mod in Forge repairs it
+            fixed = KeywordChanges._card(mid, "Old Learner")
+            self.assertIn("TravenLinks", [a.get("Method") for a in fixed.get("DynamicTextAssignments") or []])
+            for f in [*mods.RULE_FIELDS, "Description", "EntityAttributes", "_mod"]:
+                if f != "DynamicTextAssignments":
+                    self.assertEqual(fixed.get(f), made.get(f), f)   # rules and text unchanged
+            self.assertEqual(fsutil.history(mid)["undo"], undo_before)   # no undo step (an undo would only bring it back)
+            p = self._file(mid, "Old Learner")
+            stamp = p.stat().st_mtime_ns
+            api.mod_detail(mid)
+            self.assertEqual(p.stat().st_mtime_ns, stamp)                # nothing more to add: not written again
+            self.assertFalse(any(w.startswith("old-learner:") and "Forge 1.0.9" in w for w in mods.validate(GAME, mid)["warnings"]))
+            self._strip(mid, "Old Learner", "DynamicTextAssignments")
+            res = edits.edit_card(GAME, mid, slug, cost=3)            # a plain save (no rules sent) repairs it too
+            self.assertIn("TravenLinks", [a.get("Method") for a in KeywordChanges._card(mid, "Old Learner").get("DynamicTextAssignments") or []])
+            self.assertTrue(any("Hannibal Traven" in n for n in res["card"]["notes"]))
+
+    @needs_game
+    def test_borrowed_counters_start_at_their_value(self):
+        from tesl_suite import edits
+        with TempMod(copy=False) as mid:
+            mods.new_card(GAME, mid, "Archive", "Divine Fervor", abilities=[{"card": "College of Winterhold", "ability": "activated:0"}])
+            c = KeywordChanges._card(mid, "Archive")
+            self.assertIn({"Key": "CollegeOfWinterHoldCounter", "Value": 1}, c.get("DefaultRareAttributes") or [])
+            mods.new_card(GAME, mid, "Archive Two", "Divine Fervor", rules_from="College of Winterhold")
+            self.assertIn({"Key": "CollegeOfWinterHoldCounter", "Value": 1}, KeywordChanges._card(mid, "Archive Two").get("DefaultRareAttributes") or [])
+            mods.new_card(GAME, mid, "Blade", "Divine Fervor", abilities=[{"card": "Goldbrand", "ability": "activated:0"}])
+            self.assertIn({"Key": "GoldbrandDamage", "Value": 2}, KeywordChanges._card(mid, "Blade").get("DefaultRareAttributes") or [])
+            mods.new_card(GAME, mid, "Plain", "Divine Fervor", abilities=[{"card": "Dark Rift", "ability": "activated:0"}])
+            self.assertFalse(KeywordChanges._card(mid, "Plain").get("DefaultRareAttributes"))   # nothing to count: nothing added
+            self._strip(mid, "Archive", "DefaultRareAttributes")            # as Forge 1.0.8/1.0.9 saved it
+            self.assertTrue(any(w.startswith("archive:") and "counter" in w for w in mods.validate(GAME, mid)["warnings"]))
+            edits.edit_card(GAME, mid, "Archive", cost=4)                 # a plain save adds it
+            self.assertIn({"Key": "CollegeOfWinterHoldCounter", "Value": 1}, KeywordChanges._card(mid, "Archive").get("DefaultRareAttributes") or [])
+
+    @needs_game
+    def test_borrowed_activated_ability_gets_uses(self):
+        with TempMod(copy=False) as mid:
+            r = mods.new_card(GAME, mid, "Rift Shrine", "Divine Fervor", abilities=[{"card": "Dark Rift", "ability": a}
+                                                                                       for a in ("triggered:0", "triggered:1", "activated:0")])
+            a = self._attrs(KeywordChanges._card(mid, "Rift Shrine"))
+            self.assertEqual((a.get("AbilityUsesPerTurn"), a.get("TotalUsesAllowed")), (1, 5))   # as Dark Rift: it can be used
+            self.assertTrue(any(n.startswith("uses: 1 per turn, 5 in all") for n in r["card"]["notes"]))
+            r = mods.new_card(GAME, mid, "Rift Imp", "Fiery Imp", abilities=[{"card": "Dark Rift", "ability": "activated:0"}])
+            a = self._attrs(KeywordChanges._card(mid, "Rift Imp"))
+            self.assertEqual(a.get("AbilityUsesPerTurn"), 1)
+            self.assertFalse(a.get("TotalUsesAllowed"))     # the game would remove a creature whose total uses are spent
+            self.assertTrue(any("may start an attack instead" in n for n in r["card"]["notes"]))
+            mods.new_card(GAME, mid, "Rift Twin", "Dark Rift", abilities=[{"card": "College of Winterhold", "ability": "activated:0"}])
+            a = self._attrs(KeywordChanges._card(mid, "Rift Twin"))
+            self.assertEqual((a.get("AbilityUsesPerTurn"), a.get("TotalUsesAllowed")), (1, 5))   # its own uses stay
+            mods.new_card(GAME, mid, "Mother Shrine", "Divine Fervor", abilities=[{"card": "The Night Mother", "ability": "activated:0"}])
+            a = self._attrs(KeywordChanges._card(mid, "Mother Shrine"))
+            self.assertEqual((a.get("AbilityUsesPerTurn"), a.get("UnlimitedUses")), (1, True))
+
+    @needs_game
+    def test_abilities_of_one_card_share_its_sentence(self):
+        from tesl_suite import rules
+        donor = mods.find_card(GAME, "Hannibal Traven")
+        with TempMod(copy=False) as mid:
+            r = mods.new_card(GAME, mid, "Learner", "Fiery Imp",
+                              abilities=[{"card": "Hannibal Traven", "ability": a["id"]} for a in rules.abilities_of(donor)])
+            self.assertEqual(r["card"]["text"].count("learns it"), 1)
+            r = mods.new_card(GAME, mid, "Rift Two", "Divine Fervor", abilities=[
+                {"card": "Dark Rift", "ability": "triggered:0", "params": {"TriggerCardRequirements.2.Conditional.Value.ConstantValue": 6}},
+                {"card": "Dark Rift", "ability": "triggered:1"},
+                {"card": "Dark Rift", "ability": "activated:0", "params": {"EffectGroup.Effects.0.CardActions.0.Action.HealthLoss.ConstantValue": 2}}])
+            t = r["card"]["text"]
+            self.assertEqual(t.count("Activate:"), 1, t)
+            self.assertIn("Deal 2 damage", t)
+            self.assertIn("dealt 6 damage", t)
+        js = (Path(__file__).resolve().parents[1] / "tesl_suite" / "web" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("!parts.includes(r.text)", js)     # the builder preview writes a shared sentence once

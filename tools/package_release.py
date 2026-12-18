@@ -57,7 +57,8 @@ def main() -> int:
     sample = out / f"TESL-Forge-Sample-Mod-{v}.zip"
     packages.export_mod("sample-skyrim", str(sample))
     made = [app, sample]
-    (out / "SHA256SUMS.txt").write_text("\n".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}" for p in made) + "\n", encoding="utf-8")
+    # LF line ends (`sha256sum -c` reads them); build_installer.py writes it again with the installer and its zip
+    (out / "SHA256SUMS.txt").write_bytes(("\n".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}" for p in made) + "\n").encode("utf-8"))
     for p in made:
         print(f"{p.name}: {p.stat().st_size // 1024} KB")
     print(f"app files: {n}")

@@ -27,7 +27,8 @@ ART_SIZE = 1024
 RULE_FIELDS = ("TriggeredEffects", "Auras", "ActionPlayInformation", "ActivatedAbility", "PlayRequirements",
                "BetrayRequirements", "StrongHintRequirements", "PlayWeight", "HuntTypes", "UpgradesInto",
                "MobilizeRecruitId", "ArenaDraftSubtypes", "CardFxRelations", "AttackRequirements",
-               "DynamicTextAssignments")   # FRG-38: text the game fills from the rules (Hannibal Traven's learned actions)
+               "DynamicTextAssignments",   # FRG-38: text the game fills from the rules (Hannibal Traven's learned actions)
+               "DefaultRareAttributes")    # FRG-43: counters the rules start from (College of Winterhold's starts at 1)
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,40}$")
 
 
@@ -100,6 +101,24 @@ def _card_entries(mod_id: str) -> list[tuple]:
 def mod_cards(mod_id: str) -> list[dict]:
     """A mod's cards as fresh copies you may change. Files are read only when they changed (size + modification time)."""
     return [json.loads(e[2]) for e in _card_entries(mod_id)]
+
+
+def repair_cards(game: GameInstall, mod_id: str) -> list[str]:
+    """FRG-47: give each card made before Forge 1.0.9 the text its borrowed abilities fill in (Hannibal Traven's learned
+    actions), so the player doesn't have to remove and re-add the ability. Only the missing DynamicTextAssignments are
+    added; rules and text stay. Not an undo step: it runs when the mod is opened, so an undo would only bring it back
+    (and drop the redo steps). Returns a note per card fixed."""
+    from . import fsutil, rules
+    originals, notes = _original_cards(game), []
+    for p in sorted((mod_dir(mod_id) / "cards").glob("*.json")):
+        c = json.loads(p.read_text(encoding="utf-8"))
+        if not (c.get("_mod") or {}).get("abilities") and not (c.get("_mod") or {}).get("rules_from"):
+            continue
+        fixed = rules.dynamic_text_repair(c, lambda ref: find_card(game, ref, originals))
+        if fixed:
+            fsutil._plain_write(p, json.dumps(c, indent=1, ensure_ascii=False), "utf-8")
+            notes.append(f"{c['ResourceId'].get('UniqueName')}: the game now fills in the text of {', '.join(fixed)}'s abilities")
+    return notes
 
 
 def mod_cards_shared(mod_id: str) -> list[dict]:
@@ -568,6 +587,16 @@ def validate(game: GameInstall, mod_id: str) -> dict:
         if kept:
             warnings.append(f"{slug}: the text still names {kept['Name']} (kept from that card); open it with Edit and save, "
                             f"and the text names {c.get('Name')} instead")
+        from . import rules as _rules
+        find = lambda ref: find_card(game, ref, originals)
+        text_missing = _rules.dynamic_text_repair(c, find)   # c is a copy (mod_cards)
+        missing = _rules.dynamic_text_repair(c, find, counters=True)
+        if text_missing:   # FRG-47: opening the mod in Forge or saving the card adds it
+            warnings.append(f"{slug}: the game can't fill in the text of {', '.join(text_missing)}'s abilities (card made before "
+                            f"Forge 1.0.9); open the mod in Forge, or open the card with Edit and save, and it is added")
+        elif missing:      # FRG-43: a counter's starting value (College of Winterhold's starts at 1); a save adds it
+            warnings.append(f"{slug}: a counter {', '.join(missing)}'s abilities use has no starting value (card made before "
+                            f"Forge 1.0.10); open the card with Edit and save, and it is added")
     mod_ids = set(ids)
     own_by_id = {c["ResourceId"]["Id"]: c for c in mod_cards_shared(mod_id)}
     for p in sorted((mod_dir(mod_id) / "decks").glob("*.json")):

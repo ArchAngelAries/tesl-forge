@@ -113,6 +113,11 @@ def edit_card(game, mod_id: str, card: str, name: str | None = None, cost=None, 
             notes = notes + [f"Text: now names {c['Name']} where it named {kept['Name']}"]
         elif name and old_name and name != old_name and old_name in (c.get("Description") or ""):
             c["Description"] = c["Description"].replace(old_name, name)   # a renamed card keeps naming itself
+    from . import rules as _rules     # FRG-47: a card made before 1.0.9 gets its learned-action text on any save
+    originals_now = _original_cards(game)
+    fixed = _rules.dynamic_text_repair(c, lambda ref: find_card(game, ref, originals_now), counters=True)
+    if fixed:   # FRG-43: and the starting value of a counter those abilities use
+        notes = notes + [f"Rules: {', '.join(fixed)}'s abilities now have what the game fills in for them (text, counters)"]
     art_info = import_art(Path(art), mod_dir(mod_id) / "art" / f"{slug}.png") if art else None
     atomic_write(path, json.dumps(c, indent=1, ensure_ascii=False))
     return {"mod": mod_id, "card": {"id": c["ResourceId"]["Id"], "slug": slug, "name": c["Name"], "text": c.get("Description"), "notes": notes},

@@ -123,6 +123,10 @@ def info() -> dict:
 def mod_detail(mod_id: str) -> dict:
     meta = mods.read_mod(mod_id)
     root = mods.mod_dir(mod_id)
+    try:
+        mods.repair_cards(_game(), mod_id)     # FRG-47: older cards get their learned-action text when the mod is opened
+    except Exception:   # no game found yet, or an unreadable card: the page still opens (check reports the card)
+        pass
     from . import previews as _previews
     previews_dir = _previews.folder(mod_id)
     mod_cards = []

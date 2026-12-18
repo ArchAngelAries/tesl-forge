@@ -89,11 +89,28 @@ def main() -> int:
                     str(ROOT / "tools" / "installer" / "tesl-forge.iss")], check=True)
     setup = dest / f"TESL-Forge-Setup-{v}.exe"
     print("installer:", setup)
-    # checksums of every download in the release folder (the zips from package_release.py and this installer)
+    zip_setup(setup)
+    write_sums(dest)
+    return privacy(app, a.names)
+
+
+def zip_setup(setup: Path) -> Path:
+    """The installer also as a zip (some sites and mail refuse a bare .exe): <setup>.zip holding only the exe."""
+    import zipfile
+    out = setup.with_name(setup.name + ".zip")
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        z.write(setup, setup.name)
+    return out
+
+
+def write_sums(dest: Path) -> Path:
+    """SHA256SUMS.txt for every download in the release folder (the zips from package_release.py, the installer and its
+    zip), written last, with LF line ends so `sha256sum -c SHA256SUMS.txt` reads it on any system."""
     import hashlib
     files = sorted(p for p in dest.iterdir() if p.is_file() and p.suffix.lower() in (".zip", ".exe"))
-    (dest / "SHA256SUMS.txt").write_text("".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in files), encoding="utf-8")
-    return privacy(app, a.names)
+    out = dest / "SHA256SUMS.txt"
+    out.write_bytes("".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in files).encode("utf-8"))
+    return out
 
 
 def privacy(app: Path, names: str) -> int:
