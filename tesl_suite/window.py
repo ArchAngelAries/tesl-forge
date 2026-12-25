@@ -53,6 +53,13 @@ def _taskbar_identity() -> None:
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
         except Exception:
             pass
+    elif sys.platform == "darwin":
+        try:   # the menu bar's name
+            from Foundation import NSBundle
+            bundle = NSBundle.mainBundle()
+            (bundle.localizedInfoDictionary() or bundle.infoDictionary())["CFBundleName"] = "TESL Forge"
+        except Exception:
+            pass
 
 
 def remember_game_dir(path: str) -> None:
@@ -106,14 +113,14 @@ def _ask_for_game(window) -> None:
     """Runs once the window is up: if no game folder is found, ask for it."""
     import webview
     from . import api
-    from .game import find_install, DATA_FOLDER
+    from .game import find_install, DATA_FOLDER, START
     try:
         find_install(api._state.get("game_path"))
         return
     except FileNotFoundError:
         pass
     _title_folder_dialog(PICK_TITLE)
-    window.evaluate_js("typeof toast === 'function' && toast('Choose your The Elder Scrolls Legends game folder (the one with \"The Elder Scrolls Legends.exe\"), for example ...\\\\steamapps\\\\common\\\\The Elder Scrolls Legends.')")
+    window.evaluate_js(f"typeof toast === 'function' && toast('Choose your The Elder Scrolls Legends game folder (the one with \"{START}\"), for example ...\\\\steamapps\\\\common\\\\The Elder Scrolls Legends.')")
     start = next((str(lib / "steamapps" / "common") for lib in _libraries() if (lib / "steamapps" / "common").is_dir()), str(Path.home()))
     while True:
         picked = window.create_file_dialog(webview.FileDialog.FOLDER, directory=start)
@@ -126,7 +133,7 @@ def _ask_for_game(window) -> None:
             api._state.pop("game", None)
             window.evaluate_js("location.reload()")
             return
-        window.evaluate_js("typeof toast === 'function' && toast('That folder has no The Elder Scrolls Legends_Data folder. Choose the game folder.', true)")
+        window.evaluate_js(f"typeof toast === 'function' && toast('That folder has no {DATA_FOLDER} folder. Choose the game folder.', true)")
 
 
 def main(game_path: str | None = None, debug: bool = False) -> int:

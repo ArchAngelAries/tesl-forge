@@ -30,6 +30,7 @@ import os
 from pathlib import Path
 
 from .fsutil import atomic_write, trash
+from .game import ON_MAC
 from .mods import mod_dir, read_mod
 
 DATA = Path(__file__).parent / "data" / "premium-presets.tsv"
@@ -604,7 +605,7 @@ def preset_slots(game, preset: str) -> dict:
             if line.startswith("Dependencies:"):
                 on = True
             elif on and line.startswith("- "):
-                rel = line[2:].strip().replace("\\", "/").split("/windows/", 1)[-1]
+                rel = line[2:].strip().replace("\\", "/").split("/osx/" if ON_MAC else "/windows/", 1)[-1]
                 if rel.startswith("common000/"):
                     deps.append(sa / rel)
             elif on:

@@ -10,7 +10,8 @@ This walks you from install to seeing your own card in the game.
    Start menu. If it can't find the game in your Steam libraries, it asks for the game folder once. Your mods live in
    `Documents\TESL Forge`.
    *Or, with the zip:* install [Python 3.10 or newer](https://www.python.org/downloads/), unzip `TESL-Forge-1.0.7.zip`
-   outside the game folder, double-click **Set up TESL Forge.cmd** once, then **Open TESL Forge.cmd**.
+   outside the game folder, double-click **Set up TESL Forge.cmd** once, then **Open TESL Forge.cmd**. On macOS, run
+   `sh tesl.sh` in that folder instead.
 3. TESL Forge opens in its own window and records its location so TESL: Everlasting can find your mods. A short tour shows you around (press `?` any time for help).
 4. Optional: install the sample mod. On **Load order & compatibility**, drop `TESL-Forge-Sample-Mod-1.0.7.zip` on
    *Install a mod*.

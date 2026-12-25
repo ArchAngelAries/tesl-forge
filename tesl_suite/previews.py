@@ -16,10 +16,9 @@ import threading
 import time
 from pathlib import Path
 
-from .game import GameInstall, workspace
+from .game import GameInstall, START, workspace
 from .mods import _active, mod_cards, mod_dir, read_mod
 
-EXE = "The Elder Scrolls Legends.exe"
 KINDS = ("backs", "decks", "boards")
 _UNSAFE = '<>:"/\\|?*'
 
@@ -90,11 +89,11 @@ def _run(game: GameInstall, mod_id: str, ids: dict[int, str], more: list | None 
         more = more or []
         (work / "cards.txt").write_text("\n".join([str(i) for i in ids] + [e[0] for e in more]), encoding="utf-8")
         total = len(ids) + len(more)
-        exe = Path(game.root) / EXE
+        exe = Path(game.root) / START
         args = [str(exe), "--tesl-offline-native", f"--tesl-render-cards={work}", f"--tesl-mods-list={work / 'list.json'}",
                 "-batchmode", "-screen-width", "1280", "-screen-height", "720", "-logFile", str(work / "unity.log")]
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        proc = subprocess.Popen(args, cwd=game.root, creationflags=flags)
+        proc = subprocess.Popen(args, cwd=game.root, creationflags=flags, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         limit = 150 + 8 * total
         start = time.time()
         while proc.poll() is None and time.time() - start < limit:
