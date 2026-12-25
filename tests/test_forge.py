@@ -25,7 +25,7 @@ from pathlib import Path
 from unittest import mock
 
 from tesl_suite import assets, bulk, compat, details, fsutil, mods, opponents, packages, packs, search, settings, starters, translations
-from tesl_suite.game import workspace
+from tesl_suite.game import DATA_FOLDER, ON_MAC, START, workspace
 
 try:
     from tesl_suite import api
@@ -43,6 +43,15 @@ def needs_sample(test):
 
 def needs_game(test):
     return unittest.skipIf(GAME is None, "the game install was not found")(test)
+
+
+def link_folder(target, link):
+    """A junction on Windows, a symbolic link elsewhere (the same thing to Forge)."""
+    if sys.platform == "win32":
+        import _winapi
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        os.symlink(target, link)
 
 
 class TempMod:
@@ -1455,6 +1464,43 @@ class BulkSounds(unittest.TestCase):
         self.assertEqual([x["file"] for x in r["failed"]], ["nothing matches this.wav"])
 
 
+@unittest.skipUnless(ON_MAC, "macOS only")
+class OnMac(unittest.TestCase):
+    """The macOS game: app.app beside BepInEx's start script, and the folders macOS uses in place of the registry and %APPDATA%."""
+
+    def test_pointer_is_where_the_game_looks(self):
+        from tesl_suite import game
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"HOME": tmp}):
+            os.environ.pop("APPDATA", None); os.environ.pop("XDG_CONFIG_HOME", None)
+            game.write_location_pointer()
+            self.assertEqual((Path(tmp) / ".config" / "TESL Forge" / "location.txt").read_text(encoding="utf-8"), str(game.SUITE_ROOT))
+
+    def test_steam_and_homebrew_are_found(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"HOME": tmp}):
+            self.assertIn(Path(tmp) / "Library" / "Application Support" / "Steam", settings.steam_roots())
+        with mock.patch.object(settings, "get", return_value=""), \
+                mock.patch("shutil.which", side_effect=lambda name, path=None: path and path.split(":")[0] + "/" + name):
+            self.assertEqual(settings.find_tool("ffmpeg"), "/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg")
+
+    def test_running_and_start(self):
+        from tesl_suite import game, playtest
+        listing = lambda text: mock.patch("subprocess.run", return_value=mock.Mock(stdout=text))
+        with listing("/Games/TESL/app.app/Contents/MacOS/app --tesl-offline-native\n"):
+            self.assertTrue(playtest.running())
+        with listing("/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder\n"):
+            self.assertFalse(playtest.running())
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / DATA_FOLDER / "StreamingAssets").mkdir(parents=True)
+            install = game._install_at(root)
+            with mock.patch.object(playtest, "running", return_value=False), mock.patch("subprocess.Popen") as popen:
+                with self.assertRaises(ValueError):
+                    playtest.launch(install)          # the plain Steam game: nothing that loads TESL: Everlasting
+                (root / START).write_bytes(b"")
+                self.assertTrue(playtest.launch(install)["started"])
+            self.assertEqual(popen.call_args.args[0], [str(root / "run_bepinex.sh"), "--tesl-offline-native"])
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -1786,7 +1832,7 @@ class OldBackupsShown(unittest.TestCase):
     """Forge 1.0.6: copies that Forge 1.0.4 and earlier moved to the hidden workspace/backups when a mod was replaced show
     in Uninstalled mods, where they can be restored or deleted with the same checks as FRG-24."""
     CODE = r"""
-import json
+import json, os, sys
 from tesl_suite import mods, removal
 from tesl_suite.game import workspace
 def make(root, folder, mid, version):
@@ -1798,7 +1844,11 @@ make("backups", "zz-gone-0.9.0-20261121-111111", "zz-gone", "0.9.0")
 (workspace() / "backups" / "not-a-mod").mkdir()
 outside = workspace().parent / "outside-keep"; outside.mkdir(); (outside / "keep.txt").write_text("keep", encoding="utf-8")
 (outside / "mod.json").write_text(json.dumps({"id": "zz-link", "version": "1.0.0"}), encoding="utf-8")
-import _winapi; _winapi.CreateJunction(str(outside), str(workspace() / "backups" / "zz-link-1.0.0-20261122-121212"))
+link = workspace() / "backups" / "zz-link-1.0.0-20261122-121212"
+if sys.platform == "win32":
+    import _winapi; _winapi.CreateJunction(str(outside), str(link))
+else:
+    os.symlink(outside, link)
 listed = removal.uninstalled()["mods"]
 print(json.dumps({"step": "listed", "rows": listed}))
 r = removal.restore_mod("zz-old-1.0.0-20261120-101010")
@@ -2104,8 +2154,8 @@ class GameFolderGiven(unittest.TestCase):
 
     def _game(self, name, plugin):
         root = self.tmp / name / "The Elder Scrolls Legends"
-        (root / "The Elder Scrolls Legends_Data" / "StreamingAssets").mkdir(parents=True)
-        (root / "The Elder Scrolls Legends.exe").write_bytes(b"")
+        (root / DATA_FOLDER / "StreamingAssets").mkdir(parents=True)
+        (root / START).write_bytes(b"")
         if plugin:
             rules = root / "BepInEx" / "plugins" / "TESLOffline" / "data" / "original-rules" / "card-rule-graphs.jsonl.gz"
             rules.parent.mkdir(parents=True)
@@ -2113,14 +2163,14 @@ class GameFolderGiven(unittest.TestCase):
         return root
 
     def test_folder_forms_give_the_game_folder(self):
-        data = self.ever / "The Elder Scrolls Legends_Data"
-        for given in (self.ever, data, data / "StreamingAssets", self.ever / "The Elder Scrolls Legends.exe", self.ever.parent):
+        data = self.ever / DATA_FOLDER
+        for given in (self.ever, data, data / "StreamingAssets", self.ever / START, self.ever.parent):
             self.assertEqual(self.g.game_root_of(str(given)), self.ever, given)
         self.assertEqual(self.g.game_root_of(str(self.tmp / "nothing")), self.tmp / "nothing")
 
     def test_settings_saved_before_the_fix_work(self):
         settings.path().parent.mkdir(parents=True, exist_ok=True)
-        d = str(self.ever / "The Elder Scrolls Legends_Data")
+        d = str(self.ever / DATA_FOLDER)
         settings.path().write_text(json.dumps({"game_dirs": [d], "steam_dirs": [d]}), encoding="utf-8")   # as reported
         found = self.g.find_install()
         self.assertEqual(Path(found.root), self.ever)
@@ -2130,7 +2180,7 @@ class GameFolderGiven(unittest.TestCase):
 
     def test_save_keeps_the_game_folder_and_says_what_it_found(self):
         from tesl_suite import api
-        d = str(self.ever / "The Elder Scrolls Legends_Data")
+        d = str(self.ever / DATA_FOLDER)
         r = api.save_settings({"game_dirs": [d, str(self.plain), str(self.tmp / "nothing")], "steam_dirs": [d, str(self.tmp / "nothing")]})
         self.assertEqual([Path(x) for x in r["game_dirs"]], [self.ever, self.plain, self.tmp / "nothing"])
         self.assertEqual(r["steam_dirs"], [str(self.tmp / "nothing")])
@@ -2149,13 +2199,13 @@ class GameFolderGiven(unittest.TestCase):
         f = settings.folder_report({"steam_dirs": [str(steam)]})[0]
         self.assertEqual((f["kind"], f["ok"]), ("steam", False)); self.assertIn("without The Elder Scrolls Legends", f["message"])
         half = self.tmp / "half" / "The Elder Scrolls Legends"
-        (half / "The Elder Scrolls Legends_Data").mkdir(parents=True)
+        (half / DATA_FOLDER).mkdir(parents=True)
         f = settings.folder_report({"game_dirs": [str(half)]})[0]
         self.assertEqual((f["kind"], f["ok"]), ("none", False)); self.assertIn("without its StreamingAssets", f["message"])
         self.assertEqual([f["ok"] for f in api_settings_get()["folders"]], [True, False, False, False])   # 3 game + 1 Steam saved
 
     def test_card_data_message_names_every_game_folder(self):
-        settings.save({"game_dirs": [str(self.plain / "The Elder Scrolls Legends_Data"), str(self.tmp / "nothing")], "steam_dirs": []})
+        settings.save({"game_dirs": [str(self.plain / DATA_FOLDER), str(self.tmp / "nothing")], "steam_dirs": []})
         other = self._game("other", plugin=False)
         settings.save({"game_dirs": [str(self.plain), str(other)]})
         inst = self.g._install_at(self.plain)
@@ -2562,11 +2612,10 @@ class RunsOnPython310(unittest.TestCase):
         self.assertEqual(found, [], "use fsutil.is_link instead (works on Python 3.10)")
 
     def test_is_link_sees_junctions_and_plain_folders(self):
-        import _winapi
         with tempfile.TemporaryDirectory() as tmp:
             target, link, plain = Path(tmp) / "target", Path(tmp) / "link", Path(tmp) / "plain"
             target.mkdir(); plain.mkdir()
-            _winapi.CreateJunction(str(target), str(link))
+            link_folder(target, link)
             self.assertEqual((fsutil.is_link(link), fsutil.is_link(plain), fsutil.is_link(Path(tmp) / "missing")), (True, False, False))
 
 
@@ -2967,14 +3016,12 @@ class PathSafety(unittest.TestCase):
             (src / "art").mkdir(parents=True); outside.mkdir()
             (outside / "secret.png").write_bytes(b"\x89PNG secret")
             (src / "mod.json").write_text(json.dumps({"id": "zz-path", "name": "Path", "version": "1.0.0"}), encoding="utf-8")
-            subprocess.run(["cmd", "/c", "mklink", "/J", str(src / "art" / "linked"), str(outside)], capture_output=True)
-            if not (src / "art" / "linked").exists():
-                self.skipTest("no junction on this system")
+            link_folder(outside, src / "art" / "linked")
             with self.assertRaises(ValueError) as e:
                 packages.install(str(src))
             self.assertIn("is a link to another place", str(e.exception))
             self.assertFalse(mods.mod_dir("zz-path").exists())
-            os.rmdir(src / "art" / "linked")   # the junction only, never what it points to
+            (os.rmdir if sys.platform == "win32" else os.unlink)(src / "art" / "linked")   # the junction only, never what it points to
 
     def test_check_export_and_edits_keep_to_the_mod(self):
         from tesl_suite import edits, premium

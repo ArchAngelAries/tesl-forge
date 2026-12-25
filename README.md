@@ -55,8 +55,8 @@ More in [docs/screenshots](docs/screenshots).
 
 ## Requirements
 
-- Windows 10 or 11.
-- *The Elder Scrolls: Legends* for PC, installed.
+- Windows 10 or 11, or macOS (zip version).
+- *The Elder Scrolls: Legends* for PC or Mac, installed.
 - [TESL: Everlasting](https://github.com/ArchAngelAries/tesl-everlasting) 1.0, to play your mods.
 - The installer needs nothing else. The zip version needs [Python 3.10 or newer](https://www.python.org/downloads/).
 - Optional: [ffmpeg](https://ffmpeg.org/) for converting audio files and [Blender](https://www.blender.org/) for importing
@@ -74,6 +74,13 @@ More in [docs/screenshots](docs/screenshots).
 1. Unzip **TESL-Forge-1.0.10.zip** anywhere outside the game folder.
 2. Double-click **Set up TESL Forge.cmd** once (it prepares TESL Forge's own Python environment), then
    **Open TESL Forge.cmd**.
+
+**macOS (zip version)**
+1. Unzip **TESL-Forge-1.0.10.zip** anywhere outside the game folder and open Terminal in that folder.
+2. Run `sh tesl.sh`. The first time it prepares TESL Forge's own Python environment, then it opens the app. With arguments it
+   is the `tesl` command line (`sh tesl.sh info`).
+3. For mod music and voices, install a complete ffmpeg: `brew install ffmpeg-full` (Homebrew's plain `ffmpeg` has no Vorbis
+   encoder).
 
 **Installing a mod:** **Load order & compatibility** > **Install a mod**, choose the mod's zip, switch it on, then start the
 game. TESL Forge is the mod manager for TESL mods; Vortex and Mod Organizer don't handle them.

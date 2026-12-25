@@ -11,9 +11,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from .game import GameInstall
-
-EXE = "The Elder Scrolls Legends.exe"
+from .game import GameInstall, ON_MAC, START
 
 
 def _report_path(game: GameInstall) -> Path:
@@ -21,11 +19,12 @@ def _report_path(game: GameInstall) -> Path:
 
 
 def running() -> bool:
+    look = ["ps", "-axo", "command="] if ON_MAC else ["tasklist", "/FI", f"IMAGENAME eq {START}", "/NH"]
     try:
-        out = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {EXE}", "/NH"], capture_output=True, text=True, timeout=10).stdout
+        out = subprocess.run(look, capture_output=True, text=True, errors="replace", timeout=10).stdout
     except (OSError, subprocess.SubprocessError):
         return False
-    return EXE.lower() in out.lower()
+    return ("/app.app/Contents/MacOS/app" if ON_MAC else START).lower() in out.lower()
 
 
 def report(game: GameInstall, mod_id: str | None = None) -> dict:
@@ -60,10 +59,11 @@ def launch(game: GameInstall, mod_id: str | None = None, enable: bool = True) ->
             notes.append(f"{mod_id} enabled")
     if running():
         return {"started": False, "notes": notes + ["The game is already running: quit it and press Play test again so it loads the mod changes."]}
-    exe = Path(game.root) / EXE
+    exe = Path(game.root) / START
     if not exe.is_file():
         raise ValueError(f"Game not found at {exe}")
     before = _report_path(game).stat().st_mtime if _report_path(game).is_file() else 0
-    subprocess.Popen([str(exe), "--tesl-offline-native"], cwd=game.root, close_fds=True,
+    # its own output goes nowhere: on macOS the game writes a lot of it, and an MCP server's stdout is its answers
+    subprocess.Popen([str(exe), "--tesl-offline-native"], cwd=game.root, close_fds=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      creationflags=getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
     return {"started": True, "report_before": before, "notes": notes + ["Starting TESL: Everlasting. The load report appears here once the game reaches its menu."]}
