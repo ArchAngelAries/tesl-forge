@@ -53,4 +53,6 @@ Coming. For now: unzip, run **Set up TESL Forge.cmd** once, then **Open TESL For
 Yes: the **Translations** page collects every text your mod shows; translate it per language or hand a CSV to translators.
 
 **Mac or Linux?**
-Windows is the target. The Python parts may run elsewhere, but the game and TESL: Everlasting are Windows programs.
+Our downloads are for Windows only. For the Mac version of the game there is a separate
+[`mac` branch](https://github.com/ArchAngelAries/tesl-forge/tree/mac), written and tested by a contributor. We don't have a Mac,
+so we have not tested it ourselves. Linux isn't tested.
