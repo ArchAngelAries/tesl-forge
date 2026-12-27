@@ -63,6 +63,17 @@ More in [docs/screenshots](docs/screenshots).
   FBX and .blend models. Listening to the game's own sounds uses FMOD, which TESL Forge downloads once when you ask
   (Sounds page, "Get game-audio support").
 
+## Mac
+
+There is a separate **[`mac` branch](https://github.com/ArchAngelAries/tesl-forge/tree/mac)** for the Mac version of the game.
+Its Mac support was written and tested by a contributor, [msch128](https://github.com/msch128). Thank you!
+
+- **We don't have a Mac.** We have not tested this branch, and we can't promise that it works on your Mac.
+- The `main` branch and all our downloads are for Windows only.
+- There is no ready-made Mac download. Get that branch's source and follow the macOS steps in its README. To play mods you
+  also need the [`mac` branch of TESL: Everlasting](https://github.com/ArchAngelAries/tesl-everlasting/tree/mac).
+- If something goes wrong with it, open an issue here and say that you use the `mac` branch.
+
 ## Installation
 
 **Installer (recommended)**
