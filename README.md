@@ -70,7 +70,8 @@ Its Mac support was written and tested by a contributor, [msch128](https://githu
 
 - **We don't have a Mac.** We have not tested this branch, and we can't promise that it works on your Mac.
 - The `main` branch and all our downloads are for Windows only.
-- There is no ready-made Mac download. Get that branch's source and follow the macOS steps in its README. To play mods you
+- There is no ready-made Mac download. On the `mac` branch's page, choose **Code > Download ZIP**, then follow the macOS steps
+  in its README. To play mods you
   also need the [`mac` branch of TESL: Everlasting](https://github.com/ArchAngelAries/tesl-everlasting/tree/mac).
 - If something goes wrong with it, open an issue here and say that you use the `mac` branch.
 
