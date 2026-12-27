@@ -8,7 +8,10 @@ from dataclasses import dataclass, asdict
 from pathlib import Path
 
 GAME_FOLDER = "The Elder Scrolls Legends"
-DATA_FOLDER = "The Elder Scrolls Legends_Data"
+ON_MAC = sys.platform == "darwin"
+DATA_FOLDER = "app.app/Contents/Resources/Data" if ON_MAC else "The Elder Scrolls Legends_Data"
+# What starts the game. macOS: BepInEx's start script, because the app alone starts without TESL: Everlasting.
+START = "run_bepinex.sh" if ON_MAC else "The Elder Scrolls Legends.exe"
 CODE_ROOT = Path(__file__).resolve().parent.parent   # the program (a checkout or zip, or the installed app's bundle)
 FROZEN = bool(getattr(sys, "frozen", False))          # the installed "TESL Forge.exe"
 
@@ -24,6 +27,13 @@ def _documents() -> Path:
         except Exception:
             pass
     return Path.home() / "Documents"
+
+
+def app_data() -> Path:
+    """%APPDATA%, where Forge and TESL: Everlasting leave each other a pointer. macOS: ~/.config, the folder the game's Mono
+    gives for it."""
+    home = Path.home() / ".config" if ON_MAC else Path.home()
+    return Path(os.environ.get("APPDATA") or (ON_MAC and os.environ.get("XDG_CONFIG_HOME")) or home)
 
 
 # Where mods, the workspace and the enabled-mod list live. A checkout or zip keeps them in its own folder; the installed
@@ -159,7 +169,7 @@ def _engine_checkouts(game_root: Path) -> list[Path]:
     the old <game>/.analysis/offline-engine."""
     out = []
     try:
-        pointer = Path(os.environ.get("APPDATA") or Path.home()) / "TESL Everlasting" / "dev-root.txt"
+        pointer = app_data() / "TESL Everlasting" / "dev-root.txt"
         if pointer.is_file():
             out.append(Path(pointer.read_text(encoding="utf-8").strip()))
     except (OSError, ValueError):
@@ -236,8 +246,7 @@ def write_location_pointer() -> None:
     """Tell TESL: Everlasting where TESL Forge is (its enabled-mod list), wherever Forge is installed: a one-line file in
     %APPDATA%/TESL Forge/location.txt, outside the game folder."""
     try:
-        base = Path(os.environ.get("APPDATA") or Path.home())
-        target = base / "TESL Forge" / "location.txt"
+        target = app_data() / "TESL Forge" / "location.txt"
         target.parent.mkdir(parents=True, exist_ok=True)
         if not target.is_file() or target.read_text(encoding="utf-8").strip() != str(SUITE_ROOT):
             target.write_text(str(SUITE_ROOT), encoding="utf-8")

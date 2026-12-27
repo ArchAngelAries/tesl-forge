@@ -19,7 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TOP = ["README.md", "CHANGELOG.md", "LICENSE", "NOTICE.md", "DISCLAIMER.md", "CREDITS.md", "AGENTS.md", "requirements.txt",
-       "Open TESL Forge.cmd", "Set up TESL Forge.cmd", "tesl.cmd"]
+       "Open TESL Forge.cmd", "Set up TESL Forge.cmd", "tesl.cmd", "tesl.sh"]
 TREES = ["tesl_suite", "tests", "docs", "tools"]
 SKIP = re.compile(r"(^|/)(__pycache__|\.pytest_cache)(/|$)|\.pyc$|^docs/(outreach|nexus)(/|$)|^docs/nexus-page\.md$|^docs/PUBLIC-RELEASE-LAYOUT\.md$")
 MODS_README = ("Mods live here, one folder each (made with TESL Forge, or installed from a .zip on the Load order page).\r\n"

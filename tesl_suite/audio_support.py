@@ -21,14 +21,15 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-from .game import FROZEN, SUITE_ROOT
+from .game import FROZEN, ON_MAC, SUITE_ROOT
 
 PACKAGE, VERSION = "fmod-toolkit", "0.1.3"   # the version TESL Forge is tested with (requirements: via UnityPy)
-MEMBER = "fmod_toolkit/libfmod/Windows/x64/fmod.dll"
+MEMBER = "fmod_toolkit/libfmod/" + ("Darwin/libfmod.dylib" if ON_MAC else "Windows/x64/fmod.dll")
+WHEEL = "macosx" if ON_MAC else "win_amd64"
 
 
 def dll() -> Path:
-    return SUITE_ROOT / "runtime" / "fmod" / "fmod.dll"
+    return SUITE_ROOT / "runtime" / "fmod" / Path(MEMBER).name
 
 
 def _bundled() -> Path | None:
@@ -39,7 +40,7 @@ def _bundled() -> Path | None:
         spec = importlib.util.find_spec("fmod_toolkit")
         if spec is None or not spec.origin:
             return None
-        p = Path(spec.origin).parent / "libfmod" / "Windows" / "x64" / "fmod.dll"
+        p = Path(spec.origin).parent.parent / MEMBER
         return p if p.is_file() else None
     except Exception:
         return None
@@ -87,7 +88,7 @@ def install() -> dict:
     with urllib.request.urlopen(f"https://pypi.org/pypi/{PACKAGE}/{VERSION}/json", timeout=30) as r:
         info = json.load(r)
     files = [f for f in info.get("urls", []) if f.get("packagetype") == "bdist_wheel"]
-    files.sort(key=lambda f: ("win_amd64" not in f["filename"], f["filename"]))   # a Windows wheel first, else a universal one
+    files.sort(key=lambda f: (WHEEL not in f["filename"], f["filename"]))   # this system's wheel first, else a universal one
     for f in files:
         with urllib.request.urlopen(f["url"], timeout=120) as r:
             data = r.read()
@@ -102,9 +103,9 @@ def install() -> dict:
             tmp.write_bytes(z.read(MEMBER))
             tmp.replace(target)
             (target.parent / "SOURCE.txt").write_text(
-                f"fmod.dll from {f['filename']} ({f['url']}), sha256 of the wheel {f['digests']['sha256']}.\n"
+                f"{target.name} from {f['filename']} ({f['url']}), sha256 of the wheel {f['digests']['sha256']}.\n"
                 "FMOD Engine by Firelight Technologies Pty Ltd; proprietary, used on this computer only (https://www.fmod.com/legal).\n",
                 encoding="utf-8")
             apply()
             return {**status(), "file": f["filename"]}
-    raise ValueError("PyPI has no fmod_toolkit wheel with a Windows fmod.dll")
+    raise ValueError("PyPI has no fmod_toolkit wheel with " + Path(MEMBER).name)

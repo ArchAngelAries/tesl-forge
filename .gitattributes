@@ -1,0 +1,2 @@
+# macOS can't run it with Windows line ends
+tesl.sh text eol=lf

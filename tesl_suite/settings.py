@@ -124,6 +124,8 @@ def steam_roots() -> list[Path]:
         except OSError:
             pass
     roots += [p / "Steam" for p in program_files()]
+    if sys.platform == "darwin":
+        roots.append(Path.home() / "Library" / "Application Support" / "Steam")
     roots += [Path(d) for d in get("steam_dirs")]
     return roots
 
@@ -133,6 +135,12 @@ def find_tool(name: str) -> str | None:
     chosen = get(name)
     if chosen and Path(chosen).is_file():
         return chosen
+    if sys.platform == "darwin":
+        # Homebrew's folders: an app opened from the Finder doesn't have them in its PATH. ffmpeg-full comes first, because
+        # the plain ffmpeg there has no Vorbis encoder, which mod audio needs.
+        found = shutil.which(name, path=":".join(f"{b}/{d}" for d in ("opt/ffmpeg-full/bin", "bin") for b in ("/opt/homebrew", "/usr/local")))
+        if found:
+            return found
     return shutil.which(name)
 
 
@@ -143,6 +151,9 @@ def find_blender() -> str | None:
     found = shutil.which("blender")
     if found:
         return found
+    mac = Path("/Applications/Blender.app/Contents/MacOS/Blender")
+    if sys.platform == "darwin" and mac.is_file():
+        return str(mac)
     roots = [p / "Blender Foundation" for p in program_files()] + [r / "steamapps" / "common" / "Blender" for r in steam_roots()]
     exes = sorted((p for r in roots if r.is_dir() for p in r.rglob("blender.exe")), key=lambda p: p.parent.name, reverse=True)
     return str(exes[0]) if exes else None
