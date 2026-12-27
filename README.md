@@ -70,7 +70,8 @@ Its Mac support was written and tested by a contributor, [msch128](https://githu
 
 - **We don't have a Mac.** We have not tested this branch, and we can't promise that it works on your Mac.
 - The `main` branch and all our downloads are for Windows only.
-- There is no ready-made Mac download. Get that branch's source and follow the macOS steps in its README. To play mods you
+- There is no ready-made Mac download. On the `mac` branch's page, choose **Code > Download ZIP**, then follow the macOS steps
+  in its README. To play mods you
   also need the [`mac` branch of TESL: Everlasting](https://github.com/ArchAngelAries/tesl-everlasting/tree/mac).
 - If something goes wrong with it, open an issue here and say that you use the `mac` branch.
 
@@ -87,7 +88,8 @@ Its Mac support was written and tested by a contributor, [msch128](https://githu
    **Open TESL Forge.cmd**.
 
 **macOS (zip version)**
-1. Unzip **TESL-Forge-1.0.10.zip** anywhere outside the game folder and open Terminal in that folder.
+1. On the `mac` branch's GitHub page, choose **Code > Download ZIP** (our release zip has no Mac files). Unzip it anywhere outside
+   the game folder and open Terminal in that folder.
 2. Run `sh tesl.sh`. The first time it prepares TESL Forge's own Python environment, then it opens the app. With arguments it
    is the `tesl` command line (`sh tesl.sh info`).
 3. For mod music and voices, install a complete ffmpeg: `brew install ffmpeg-full` (Homebrew's plain `ffmpeg` has no Vorbis
